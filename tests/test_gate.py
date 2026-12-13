@@ -136,3 +136,16 @@ def test_access_log_has_fields_and_no_secrets(caplog):
     assert {"ts", "client_ip", "latency_ms"} <= record.keys()
     raw = json.dumps(record)
     assert "hunter2" not in raw and "secret-token" not in raw and "sid=abc" not in raw
+
+
+def test_query_and_path_are_forwarded_byte_for_byte():
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["target"] = request.url.raw_path
+        return httpx.Response(200)
+
+    with make_client(handler) as client:
+        client.get("/a%2Fb/c?q=apple%20pie&e=%27%20OR+1%3D1&x=a%2Bb")
+
+    assert seen["target"] == b"/a%2Fb/c?q=apple%20pie&e=%27%20OR+1%3D1&x=a%2Bb"

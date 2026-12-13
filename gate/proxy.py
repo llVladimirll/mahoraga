@@ -34,6 +34,14 @@ def build_upstream_headers(request: Request, client_ip: str) -> dict[str, str]:
     return headers
 
 
+def raw_target(request: Request) -> str:
+    """Request path and query exactly as the client sent them (no re-encoding)."""
+    path = request.scope.get("raw_path") or request.url.path.encode()
+    query = request.scope.get("query_string", b"")
+    target = path + (b"?" + query if query else b"")
+    return target.decode("latin-1")
+
+
 async def forward(
     client: httpx.AsyncClient, request: Request, body: bytes, client_ip: str
 ) -> Response:
@@ -43,8 +51,7 @@ async def forward(
     """
     upstream = await client.request(
         request.method,
-        request.url.path,
-        params=request.url.query.encode() or None,
+        raw_target(request),
         headers=build_upstream_headers(request, client_ip),
         content=body,
     )
