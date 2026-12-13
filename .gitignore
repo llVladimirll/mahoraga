@@ -1,0 +1,20 @@
+# Secrets and local config
+.env
+
+# Runtime data: logs, datasets, captured samples
+data/*
+!data/.gitkeep
+
+# Trained models (ship empty; users train their own)
+*.joblib
+*.pkl
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# IDE
+.idea/
