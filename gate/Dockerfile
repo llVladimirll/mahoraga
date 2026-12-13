@@ -8,6 +8,8 @@ COPY gate/requirements.txt gate/requirements.txt
 RUN pip install --no-cache-dir -r gate/requirements.txt
 
 COPY gate/ gate/
+COPY brain/ brain/
+COPY memory/ memory/
 
 RUN useradd --no-create-home --uid 10001 gate && mkdir -p /app/data && chown gate /app/data
 USER gate

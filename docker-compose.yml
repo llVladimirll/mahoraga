@@ -11,7 +11,12 @@ services:
       - ./data:/app/data
     depends_on:
       - juice-shop
+      - redis
 
   # Protected app. Reachable only through the Gate (no published port).
   juice-shop:
     image: bkimminich/juice-shop
+
+  # Fast memory: bans and counters. Internal only, no published port.
+  redis:
+    image: redis:7-alpine

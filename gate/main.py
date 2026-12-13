@@ -5,18 +5,31 @@ from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, Request, Response
+from redis.asyncio import Redis
 
 from gate.access_log import log_request, setup_logging
 from gate.config import Settings
+from gate.firewall import Decision, Firewall
 from gate.proxy import forward
+from memory.attack_log import AttackLog
+from memory.fast_store import FastStore
 
 HEALTH_PATH = "/_gate/health"
 
 
+def blocked_response(decision: Decision) -> Response:
+    """Plain response for a blocked request; never reveals which rule matched."""
+    headers = {"Retry-After": str(decision.retry_after)} if decision.retry_after else {}
+    text = "Too many requests" if decision.status == 429 else "Blocked by Mahoraga"
+    return Response(text, status_code=decision.status, headers=headers)
+
+
 def create_app(
-    settings: Settings | None = None, transport: httpx.AsyncBaseTransport | None = None
+    settings: Settings | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+    redis: Redis | None = None,
 ) -> FastAPI:
-    """Build the Gate app. ``transport`` lets tests replace the network."""
+    """Build the Gate app. ``transport`` and ``redis`` let tests replace I/O."""
     settings = settings or Settings.from_env()
 
     @asynccontextmanager
@@ -28,8 +41,13 @@ def create_app(
             transport=transport,
             follow_redirects=False,
         )
+        redis_client = redis or Redis.from_url(settings.redis_url)
+        app.state.firewall = Firewall(
+            settings, FastStore(redis_client), AttackLog(settings.sqlite_path)
+        )
         yield
         await app.state.client.aclose()
+        await redis_client.aclose()
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -45,8 +63,18 @@ def create_app(
         started = time.perf_counter()
         body = await request.body()
         client_ip = request.client.host if request.client else "unknown"
+        decision = await app.state.firewall.inspect(
+            client_ip=client_ip,
+            method=request.method,
+            path=request.url.path,
+            query=request.url.query,
+            body=body,
+        )
         try:
-            response = await forward(app.state.client, request, body, client_ip)
+            if decision:
+                response = blocked_response(decision)
+            else:
+                response = await forward(app.state.client, request, body, client_ip)
         except httpx.TimeoutException:
             response = Response("Upstream timeout", status_code=504)
         except httpx.HTTPError:
