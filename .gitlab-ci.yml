@@ -20,20 +20,23 @@ test:
 
 build-gate:
   stage: build
-  image: docker:27
-  services:
-    - docker:27-dind
+  # Kaniko builds images without a Docker daemon or privileged mode.
+  # The -debug tag is needed because it includes a shell.
+  image:
+    name: gcr.io/kaniko-project/executor:v1.23.2-debug
+    entrypoint: [""]
   variables:
-    DOCKER_TLS_CERTDIR: "/certs"
     HARBOR_PROJECT: "mahoraga"
     IMAGE: "$HARBOR_HOST/$HARBOR_PROJECT/mahoraga-gate"
-  before_script:
-    - echo "$HARBOR_PASSWORD" | docker login "$HARBOR_HOST" -u "$HARBOR_USER" --password-stdin
   script:
-    - docker build -f gate/Dockerfile -t "$IMAGE:$CI_COMMIT_SHORT_SHA" -t "$IMAGE:latest" .
-    - docker push "$IMAGE:$CI_COMMIT_SHORT_SHA"
-    - docker push "$IMAGE:latest"
-  after_script:
-    - docker logout "$HARBOR_HOST" || true
+    - AUTH=$(printf '%s:%s' "$HARBOR_USER" "$HARBOR_PASSWORD" | base64 | tr -d '\n')
+    - mkdir -p /kaniko/.docker
+    - printf '{"auths":{"%s":{"auth":"%s"}}}' "$HARBOR_HOST" "$AUTH" > /kaniko/.docker/config.json
+    - >
+      /kaniko/executor
+      --context "$CI_PROJECT_DIR"
+      --dockerfile "$CI_PROJECT_DIR/gate/Dockerfile"
+      --destination "$IMAGE:$CI_COMMIT_SHORT_SHA"
+      --destination "$IMAGE:latest"
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
