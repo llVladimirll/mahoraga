@@ -2,9 +2,11 @@
 
 import json
 import logging
+from dataclasses import replace
 
 import httpx
 import pytest
+from fakeredis import FakeAsyncRedis
 from fastapi.testclient import TestClient
 
 from gate.access_log import LOGGER_NAME
@@ -19,8 +21,19 @@ SETTINGS = Settings(
 )
 
 
-def make_client(handler) -> TestClient:
-    app = create_app(SETTINGS, transport=httpx.MockTransport(handler))
+@pytest.fixture(autouse=True)
+def _sqlite_tmp(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "tests.test_gate.SETTINGS", replace(SETTINGS, sqlite_path=str(tmp_path / "t.db"))
+    )
+
+
+def make_client(handler, settings=None) -> TestClient:
+    app = create_app(
+        settings or SETTINGS,
+        transport=httpx.MockTransport(handler),
+        redis=FakeAsyncRedis(),
+    )
     return TestClient(app)
 
 
@@ -146,6 +159,6 @@ def test_query_and_path_are_forwarded_byte_for_byte():
         return httpx.Response(200)
 
     with make_client(handler) as client:
-        client.get("/a%2Fb/c?q=apple%20pie&e=%27%20OR+1%3D1&x=a%2Bb")
+        client.get("/a%2Fb/c?q=apple%20pie&e=%27hi%27+there&x=a%2Bb")
 
-    assert seen["target"] == b"/a%2Fb/c?q=apple%20pie&e=%27%20OR+1%3D1&x=a%2Bb"
+    assert seen["target"] == b"/a%2Fb/c?q=apple%20pie&e=%27hi%27+there&x=a%2Bb"
