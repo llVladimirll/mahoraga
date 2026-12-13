@@ -1,5 +1,8 @@
 services:
   gate:
+    # On the VM: set GATE_IMAGE in .env to the Harbor image and run
+    # `docker compose pull && docker compose up -d`. Locally: `up --build`.
+    image: ${GATE_IMAGE:-mahoraga-gate:local}
     build:
       context: .
       dockerfile: gate/Dockerfile
