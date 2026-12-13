@@ -1,0 +1,17 @@
+services:
+  gate:
+    build:
+      context: .
+      dockerfile: gate/Dockerfile
+    env_file: .env
+    ports:
+      # Bound to localhost only: the lab must not be exposed to the network.
+      - "127.0.0.1:${GATE_PORT:-8080}:8080"
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      - juice-shop
+
+  # Protected app. Reachable only through the Gate (no published port).
+  juice-shop:
+    image: bkimminich/juice-shop
