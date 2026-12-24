@@ -239,30 +239,44 @@ HARD_NEGATIVES = (
     "path/to/file.txt", "id card holder",
     "where is my order", "from scratch", "having fun", "order by date", "union of states",
     "echo chamber", "sh*t happens", "<3 you", "email me at jane.doe@example.com",
+    "café", "crème brûlée", "Müller", "naïve", "São Paulo", "señor", "Zürich", "smörgåsbord",
+    "javascript book", "script for a play", "selection of juices", "unionized", "dropdown menu",
+    "catalog", "description", "inserted", "updates", "alert", "scripts",
+)
+
+
+# Repeated entries are weighted by how often the real frontend requests them.
+STATIC_PATHS = (
+    "/", "/", "/", "/rest/user/whoami", "/rest/user/whoami", "/rest/user/whoami", "/rest/user/whoami",
+    "/rest/admin/application-configuration", "/rest/admin/application-configuration", "/main.js", "/scripts.js", "/runtime.js", "/polyfills.js", "/styles.css", "/favicon.ico",
+    "/robots.txt", "/rest/languages", "/assets/i18n/en.json", "/assets/public/favicon_js.ico",
+    "/rest/admin/application-version", "/api/Quantitys", "/socket.io/",
+)
+# Ordinary page and asset names that happen to contain words attackers also use.
+ATTACK_LIKE_NAMES = (
+    "javascript", "scripts", "select-language", "union-station", "dropdown", "update-profile",
+    "catalog", "insert-card", "delete-account", "order-history", "description", "alert-settings",
 )
 
 
 def _benign_path(rng: random.Random, fake: Faker) -> str:
     choices = (
-        lambda: "/",
-        lambda: "/rest/products/search",
-        lambda: f"/rest/products/{rng.randint(1, 60)}/reviews",
-        lambda: f"/api/Products/{rng.randint(1, 60)}",
-        lambda: f"/rest/basket/{rng.randint(1, 30)}",
-        lambda: "/api/Quantitys",
-        lambda: "/rest/user/whoami",
-        lambda: "/rest/admin/application-version",
-        lambda: f"/assets/public/images/products/{fake.slug()}.jpg",
-        lambda: "/main.js",
-        lambda: "/socket.io/",
-        lambda: f"/{fake.slug()}",
+        (lambda: rng.choice(STATIC_PATHS), 40),
+        (lambda: f"/rest/products/{rng.randint(1, 60)}/reviews", 8),
+        (lambda: f"/api/Products/{rng.randint(1, 60)}", 8),
+        (lambda: f"/rest/basket/{rng.randint(1, 30)}", 4),
+        (lambda: f"/assets/public/images/products/{fake.slug()}.jpg", 8),
+        (lambda: f"/assets/public/images/{rng.choice(ATTACK_LIKE_NAMES)}.png", 6),
+        (lambda: f"/{rng.choice(ATTACK_LIKE_NAMES)}", 6),
+        (lambda: f"/{fake.slug()}", 4),
     )
-    return rng.choice(choices)()
+    make, _ = rng.choices(choices, weights=[w for _, w in choices])[0]
+    return make()
 
 
 def _benign_text(rng: random.Random, fake: Faker) -> str:
-    kind = rng.choices(("hard", "words", "name", "address", "email", "sentence"),
-                       weights=(25, 25, 10, 10, 10, 20))[0]
+    kind = rng.choices(("hard", "words", "name", "address", "email", "sentence", "empty"),
+                       weights=(25, 22, 8, 8, 8, 17, 12))[0]
     return {
         "hard": lambda: rng.choice(HARD_NEGATIVES),
         "words": lambda: " ".join(fake.words(rng.randint(1, 3))),
@@ -270,10 +284,15 @@ def _benign_text(rng: random.Random, fake: Faker) -> str:
         "address": lambda: fake.street_address().replace("\n", " "),
         "email": fake.email,
         "sentence": fake.sentence,
+        "empty": lambda: "",
     }[kind]()
 
 
-def make_benign(rng: random.Random, fake: Faker, split: str) -> Sample:
+LOCALES = ("en_US", "de_DE", "fr_FR", "es_ES")  # accented text is normal traffic
+
+
+def make_benign(rng: random.Random, fakes: list[Faker], split: str) -> Sample:
+    fake = rng.choice(fakes)  # chosen with the seeded rng, so output stays reproducible
     kind = rng.choices(("search", "page", "json_login", "feedback", "review", "socket"),
                        weights=(30, 20, 10, 10, 10, 20))[0]
     if kind == "search":
@@ -282,8 +301,9 @@ def make_benign(rng: random.Random, fake: Faker, split: str) -> Sample:
         path, query, body = _place(value, rng)
         return Sample(path, query, body, 0, "benign", "search", split)
     if kind == "page":
-        query = rng.choice(("", f"page={rng.randint(1, 20)}", f"limit={rng.choice((10, 25, 50))}&sort=price",
-                            f"lang={rng.choice(('en', 'de', 'fr'))}", f"t={rng.randint(10**12, 10**13)}"))
+        query = rng.choice(("", "", "", f"page={rng.randint(1, 20)}", f"limit={rng.choice((10, 25, 50))}&sort=price",
+                            f"lang={rng.choice(('en', 'de', 'fr'))}", f"t={rng.randint(10**12, 10**13)}",
+                            "d=" + quote(fake.date_time_this_decade().strftime("%a %b %d %Y"))))
         return Sample(_benign_path(rng, fake), query, "", 0, "benign", "page", split)
     if kind == "json_login":
         body = json.dumps({"email": fake.email(), "password": fake.password(length=rng.randint(8, 20), special_chars=True)})
@@ -294,9 +314,10 @@ def make_benign(rng: random.Random, fake: Faker, split: str) -> Sample:
     if kind == "review":
         body = json.dumps({"message": " ".join(fake.sentences(rng.randint(1, 3))), "author": fake.email()})
         return Sample(f"/rest/products/{rng.randint(1, 60)}/reviews", "", body, 0, "benign", "review", split)
-    sid = fake.pystr(min_chars=20, max_chars=20)
-    return Sample("/socket.io/", f"EIO=4&transport=polling&t={fake.pystr(min_chars=8, max_chars=8)}&sid={sid}",
-                  "", 0, "benign", "socket", split)
+    query = f"EIO=4&transport=polling&t={fake.pystr(min_chars=8, max_chars=8)}"
+    if rng.random() < 0.6:  # the first handshake request has no session id yet
+        query += f"&sid={fake.pystr(min_chars=20, max_chars=20)}"
+    return Sample("/socket.io/", query, "", 0, "benign", "socket", split)
 
 
 # --- assembling the dataset ---------------------------------------------------
@@ -313,9 +334,10 @@ def generate(seed: int = 42, scale: float = 1.0) -> list[Sample]:
     samples: list[Sample] = []
     for split, n_benign, n_attack, templates, offset in plan:
         rng = random.Random(seed * 10 + offset)
-        fake = Faker()
-        fake.seed_instance(seed * 10 + offset)
-        samples += [make_benign(rng, fake, split) for _ in range(int(n_benign * scale))]
+        fakes = [Faker(locale) for locale in LOCALES]
+        for index, fake in enumerate(fakes):
+            fake.seed_instance(seed * 10 + offset + index * 1000)
+        samples += [make_benign(rng, fakes, split) for _ in range(int(n_benign * scale))]
         samples += [make_attack(rng, templates, split) for _ in range(int(n_attack * scale))]
     return samples
 

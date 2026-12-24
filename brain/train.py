@@ -35,7 +35,8 @@ from brain.eyes import FEATURE_NAMES, request_features, request_text
 warnings.filterwarnings("ignore", message="Unknown solver options")  # harmless scipy/sklearn noise
 
 TARGET_FPR = 0.005  # block threshold: at most 0.5% of normal test requests flagged
-ANOMALY_QUANTILE = 0.99  # anomaly threshold: flag the 1% most unusual normal requests
+MAX_LATENCY_MS = 3.0  # a pattern model slower than this is too costly on every request
+ANOMALY_QUANTILE = 0.995  # anomaly threshold: flag the 0.5% most unusual normal requests
 
 
 @dataclass(frozen=True)
@@ -107,6 +108,14 @@ def flag_rate_by(groups: list[str], labels: np.ndarray, scores: np.ndarray,
     return result
 
 
+def pick_winner(models: dict[str, dict[str, Any]]) -> str:
+    """Best held-out recall among models within the latency budget (else the fastest)."""
+    affordable = {n: m for n, m in models.items() if m["latency_ms"] <= MAX_LATENCY_MS}
+    if not affordable:
+        return min(models, key=lambda n: models[n]["latency_ms"])
+    return max(affordable, key=lambda n: (affordable[n]["holdout"]["recall"], affordable[n]["holdout"]["auc"]))
+
+
 def size_kb(obj: Any) -> float:
     buffer = io.BytesIO()
     joblib.dump(obj, buffer, compress=3)
@@ -152,12 +161,10 @@ def train(data: Path, out: Path, seed: int = 42, fast: bool = False) -> dict[str
             "size_kb": size_kb(model),
         }
 
-    winner = max(report["models"], key=lambda n: (report["models"][n]["holdout"]["recall"],
-                                                  report["models"][n]["holdout"]["auc"]))
-    report["winner"] = winner
+    report["winner"] = winner = pick_winner(report["models"])
 
     benign_train = train_s.features[train_s.labels == 0]
-    forest = IsolationForest(n_estimators=200, random_state=seed, n_jobs=-1).fit(benign_train)
+    forest = IsolationForest(n_estimators=100, random_state=seed, n_jobs=1).fit(benign_train)
     anomaly = lambda feats: -forest.score_samples(feats)  # higher = more unusual
     anomaly_threshold = float(np.quantile(anomaly(benign_train), ANOMALY_QUANTILE))
     report["anomaly"] = {
@@ -190,7 +197,8 @@ def render_markdown(report: dict[str, Any]) -> str:
     lines = ["# Model comparison", "",
              f"Block thresholds are set on the test split so that at most {TARGET_FPR:.1%} of normal "
              "requests are flagged. `test` reuses the training templates, so it flatters the models: "
-             "trust `holdout`, which uses attack templates never seen in training.", "",
+             "trust `holdout`, which uses attack templates never seen in training. The saved model is the "
+             f"one with the best holdout recall that scores a request in under {MAX_LATENCY_MS:g} ms.", "",
              "| model | split | precision | recall | F1 | false-positive rate | AUC |", "|---|---|---|---|---|---|---|"]
     for name, data in report["models"].items():
         for split in ("test", "holdout"):
