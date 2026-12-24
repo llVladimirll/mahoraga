@@ -18,6 +18,10 @@ class Settings:
     rate_limit_window: int = 60
     ban_after_blocks: int = 5
     ban_seconds: int = 900
+    exit_guard_enabled: bool = True
+    exit_guard_max_bytes: int = 2_000_000
+    exit_guard_bulk_rows: int = 150
+    exit_guard_max_emails: int = 15
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -32,4 +36,8 @@ class Settings:
             rate_limit_window=int(os.environ.get("RATE_LIMIT_WINDOW_SECONDS", "60")),
             ban_after_blocks=int(os.environ.get("BAN_AFTER_BLOCKS", "5")),
             ban_seconds=int(os.environ.get("BAN_SECONDS", "900")),
+            exit_guard_enabled=os.environ.get("EXIT_GUARD_ENABLED", "true").lower() == "true",
+            exit_guard_max_bytes=int(os.environ.get("EXIT_GUARD_MAX_BYTES", "2000000")),
+            exit_guard_bulk_rows=int(os.environ.get("EXIT_GUARD_BULK_ROWS", "150")),
+            exit_guard_max_emails=int(os.environ.get("EXIT_GUARD_MAX_EMAILS", "15")),
         )

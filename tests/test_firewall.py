@@ -88,3 +88,41 @@ def test_fails_open_when_redis_is_down(settings):
 
     with make_client(settings, redis=BrokenRedis()) as client:
         assert client.get("/").status_code == 200
+
+
+def make_leaky_client(settings: Settings, body: bytes, content_type="application/json"):
+    def leaky(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=body, headers={"content-type": content_type})
+
+    app = create_app(settings, transport=httpx.MockTransport(leaky), redis=FakeAsyncRedis())
+    return TestClient(app)
+
+
+def test_leaking_response_is_blocked_and_logged(settings):
+    import json
+
+    leak = json.dumps({"password": "0192023a7bbd73250516f069df18b500"}).encode()
+    with make_leaky_client(settings, leak) as client:
+        response = client.get("/api/Users")
+    assert response.status_code == 502
+    assert "0192023a" not in response.text
+    assert logged_attacks(settings) == [("testclient", "exit-guard:password-hash", "response-blocked")]
+
+
+def test_response_leak_does_not_count_as_a_strike(settings):
+    import json
+
+    leak = json.dumps({"password": "0192023a7bbd73250516f069df18b500"}).encode()
+    with make_leaky_client(settings, leak) as client:
+        for _ in range(5):  # ban threshold is 3 in these settings
+            assert client.get("/api/Users").status_code == 502
+    with make_leaky_client(settings, b"fine", "text/plain") as client:
+        assert client.get("/").status_code == 200  # not banned
+
+
+def test_exit_guard_can_be_disabled(settings):
+    import json
+
+    leak = json.dumps({"password": "0192023a7bbd73250516f069df18b500"}).encode()
+    with make_leaky_client(replace(settings, exit_guard_enabled=False), leak) as client:
+        assert client.get("/api/Users").status_code == 200

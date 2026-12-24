@@ -24,6 +24,23 @@ pip install -r gate/requirements.txt
 pytest
 ```
 
+## Exit Guard
+
+Every response is scanned before it leaves the Gate. A response is replaced by a
+plain `502` and logged (rule + path only, never the data) when it contains:
+
+| Rule | Triggers on |
+|---|---|
+| `exit-guard:bulk-rows` | more than `EXIT_GUARD_BULK_ROWS` JSON objects in one list |
+| `exit-guard:emails` | more than `EXIT_GUARD_MAX_EMAILS` distinct email addresses |
+| `exit-guard:password-hash` | a bcrypt hash, or a long hex string in a password/hash field |
+| `exit-guard:card-number` | a card number with a known prefix that passes the Luhn check |
+| `exit-guard:oversize` | a JSON/HTML/XML/text response above `EXIT_GUARD_MAX_BYTES` |
+
+Static files (js, css, images, fonts) are skipped. Blocked responses are logged
+only; they do not count as strikes toward an IP ban. Set `EXIT_GUARD_ENABLED=false`
+to turn it off.
+
 ## Known limitations
 
 - **WebSockets are not proxied.** The Gate handles plain HTTP only. A WebSocket

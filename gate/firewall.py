@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from redis.exceptions import RedisError
 
 from brain.rules import match_rules
+from exit_guard.guard import ExitGuard, GuardLimits
 from gate.config import Settings
 from memory.attack_log import AttackLog
 from memory.fast_store import FastStore
@@ -30,6 +31,32 @@ class Firewall:
         self._s = settings
         self._store = store
         self._attacks = attack_log
+        self._exit_guard = ExitGuard(
+            GuardLimits(
+                max_bytes=settings.exit_guard_max_bytes,
+                bulk_rows=settings.exit_guard_bulk_rows,
+                max_emails=settings.exit_guard_max_emails,
+            )
+        )
+
+    async def inspect_response(
+        self,
+        *,
+        client_ip: str,
+        method: str,
+        path: str,
+        query: str,
+        content_type: str,
+        body: bytes,
+    ) -> Decision | None:
+        """Exit Guard: stop a response that leaks data. Logged, but no ban strike."""
+        if not self._s.exit_guard_enabled:
+            return None
+        rule = self._exit_guard.inspect(content_type, body)
+        if rule is None:
+            return None
+        await self._record(client_ip, method, path, query, rule, "response-blocked")
+        return Decision(502, rule)
 
     async def inspect(
         self, *, client_ip: str, method: str, path: str, query: str, body: bytes

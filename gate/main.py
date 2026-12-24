@@ -20,7 +20,8 @@ HEALTH_PATH = "/_gate/health"
 def blocked_response(decision: Decision) -> Response:
     """Plain response for a blocked request; never reveals which rule matched."""
     headers = {"Retry-After": str(decision.retry_after)} if decision.retry_after else {}
-    text = "Too many requests" if decision.status == 429 else "Blocked by Mahoraga"
+    texts = {429: "Too many requests", 502: "Response blocked by Mahoraga"}
+    text = texts.get(decision.status, "Blocked by Mahoraga")
     return Response(text, status_code=decision.status, headers=headers)
 
 
@@ -75,6 +76,16 @@ def create_app(
                 response = blocked_response(decision)
             else:
                 response = await forward(app.state.client, request, body, client_ip)
+                leak = await app.state.firewall.inspect_response(
+                    client_ip=client_ip,
+                    method=request.method,
+                    path=request.url.path,
+                    query=request.url.query,
+                    content_type=response.headers.get("content-type", ""),
+                    body=response.body,
+                )
+                if leak:
+                    response = blocked_response(leak)
         except httpx.TimeoutException:
             response = Response("Upstream timeout", status_code=504)
         except httpx.HTTPError:
