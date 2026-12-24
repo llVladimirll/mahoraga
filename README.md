@@ -91,6 +91,48 @@ How to read this:
 - The corpora are small and hand-written, the traffic is one lab app, and the training data is
   synthetic. Real-world numbers will be worse.
 
+## Decoy
+
+The decoy is a stand-in for the protected app that answers with **fake data**. It is one
+generic program; what it pretends to be is described by a YAML **profile**, so protecting a
+different app means writing a profile, not code. `decoy/profiles/juice-shop.yml` is a full
+example.
+
+```yaml
+collections:                 # tables of fake rows, generated at start-up
+  users:
+    count: 8
+    fields: {id: sequence, email: email, role: {kind: choice, values: [customer, admin]}}
+routes:                      # first match wins
+  - path: /api/Users
+    json: {status: success, data: {$collection: users}}
+  - path: /api/Users/{id}
+    json: {data: {$row: users}}
+  - path: /login
+    method: POST
+    json: {token: {$fake: token}}      # the decoy accepts any login
+fallback: {status: 404, html: "<h1>Not Found</h1>"}
+```
+
+Directives inside a response: `$fake` (a fresh fake value), `$collection` (rows, optional
+`limit`), `$row` (the row whose `id` is in the path) and `$param` (a path parameter).
+Fake kinds are a fixed list (names, emails, prices, tokens, ...); emails use reserved
+`example.*` domains, so the decoy never holds an address of a real person. A profile is
+validated when the decoy starts, and a mistake is reported with its position.
+
+Safety by construction:
+- The decoy never reads a request's query string or body, so nothing an attacker sends can be
+  echoed back.
+- It runs on a compose network with no route to the real app, Redis or the internet, as a
+  non-root user with a read-only filesystem and no capabilities.
+- Its answers still leave through Exit Guard. Keep fake tables below Exit Guard's limits
+  (150 rows, 15 distinct emails per response) or the decoy's own answers will be blocked.
+- Data is random per start (set `DECOY_SEED` to pin it). There are no card numbers or password
+  hashes, on purpose.
+
+Status: the decoy service exists and is tested. Routing suspicious requests to it, and saving
+what it sees as training samples, come next.
+
 ## Exit Guard
 
 Every response is scanned before it leaves the Gate. A response is replaced by a

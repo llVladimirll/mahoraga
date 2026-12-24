@@ -12,9 +12,13 @@ services:
       - "127.0.0.1:${GATE_PORT:-8080}:8080"
     volumes:
       - ./data:/app/data
+    networks:
+      - default      # the real app and Redis
+      - decoy-net    # the decoy
     depends_on:
       - juice-shop
       - redis
+      - decoy
 
   # Protected app. Reachable only through the Gate (no published port).
   juice-shop:
@@ -23,3 +27,27 @@ services:
   # Fast memory: bans and counters. Internal only, no published port.
   redis:
     image: redis:7-alpine
+
+  # Honeypot: answers with fake data described by a YAML profile (decoy/profiles/).
+  # It sits on a network with no route to the real app, Redis or the internet, and
+  # nothing in it is writable: if it were ever compromised, there is nothing to steal.
+  decoy:
+    image: ${DECOY_IMAGE:-mahoraga-decoy:local}
+    build:
+      context: .
+      dockerfile: decoy/Dockerfile
+    environment:
+      DECOY_PROFILE: ${DECOY_PROFILE:-/app/decoy/profiles/juice-shop.yml}
+      DECOY_SEED: ${DECOY_SEED:-}
+    networks:
+      - decoy-net
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  # internal: containers on it cannot reach the internet or any other network.
+  decoy-net:
+    internal: true
