@@ -69,6 +69,11 @@ def request_text(path: str, query: str, body: str) -> str:
     return " | ".join(normalise(part) for part in (path, query, body))
 
 
+def request_features(path: str, query: str, body: str) -> list[float]:
+    """Numeric features for a whole request (the raw parts joined, then summarised)."""
+    return extract_features(f"{path}?{query} {body}")
+
+
 # --- numeric features -------------------------------------------------------
 
 _SQL_WORDS = re.compile(

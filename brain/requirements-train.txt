@@ -1,0 +1,6 @@
+# Offline training only. The Gate image needs just scikit-learn, numpy and joblib.
+scikit-learn==1.6.1
+numpy==2.2.1
+pandas==2.2.3
+joblib==1.4.2
+Faker==33.1.0
