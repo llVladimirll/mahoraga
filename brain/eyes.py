@@ -28,6 +28,7 @@ class Normalised:
     text: str
     decode_rounds: int  # more than 1 means the input was encoded more than once
     comments: int  # SQL-style comments that were removed
+    line_breaks: int = 0  # CR/LF characters in the decoded text (before whitespace is collapsed)
 
 
 def _decode_once(text: str) -> str:
@@ -52,12 +53,13 @@ def normalise_detailed(text: str) -> Normalised:
 
     text = unicodedata.normalize("NFKC", text)  # full-width '＜' becomes '<'
     text = _drop_invisible(text)
+    line_breaks = text.count("\r") + text.count("\n")
 
     text, versioned = _VERSION_COMMENT.subn(" ", text)
     text, plain = _COMMENT.subn(" ", text)
     text = text.replace("*/", " ")
     text = _WHITESPACE.sub(" ", text).strip().lower()
-    return Normalised(text, rounds, versioned + plain)
+    return Normalised(text, rounds, versioned + plain, line_breaks)
 
 
 def normalise(text: str) -> str:

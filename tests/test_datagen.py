@@ -25,12 +25,11 @@ def test_splits_and_labels(samples):
 
 
 def test_held_out_templates_never_leak_into_training(samples):
-    held_out = {template for _, template in datagen.HOLDOUT_TEMPLATES}
     for sample in samples:
-        if sample.label == 1 and sample.split in ("train", "test"):
-            assert sample.template not in held_out
-        if sample.label == 1 and sample.split == "holdout":
-            assert sample.template in held_out
+        if sample.label == 0:
+            continue
+        held_out = (sample.family, sample.template) in datagen.HOLDOUT_TEMPLATES
+        assert held_out == (sample.split == "holdout")
 
 
 def test_no_request_carries_both_labels(samples):

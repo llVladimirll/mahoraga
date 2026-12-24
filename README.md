@@ -65,25 +65,28 @@ sources.
 ### Evaluation
 
 `python -m scripts.evaluate_gate --sweep` runs the whole Gate in-process (your trained
-models, a stand-in upstream) and measures it on hand-written payloads that are
-independent of the training templates, on replayed real traffic, and on harmless
-but unusual input. Result of one run (BRAIN_MODE has no effect on these counts):
+models, a stand-in upstream) on hand-written payloads that are independent of the training
+templates, on replayed real traffic, and on harmless but unusual input. One run:
 
-| Test | Requests | Fixed rules | Brain adds | Missed / false positives |
-|---|---|---|---|---|
-| Known families (SQLi, XSS, traversal, command injection) | 130 | 66% | +31% | 3% missed |
-| Unseen families (SSTI, Log4Shell, NoSQL, SSRF, LDAP, CRLF, XXE, deserialisation, eval) | 42 | 10% | +38% | **52% missed** |
-| Real traffic replayed from the Gate log | 190 | 0 | 0 | 0 false positives* |
-| Harmless but unusual input (URLs, code, maths, markdown, accents) | 72 | 0 | 1 | 1% false positives |
+| Test | Requests | Caught | Missed / false positives |
+|---|---|---|---|
+| Known families (SQLi, XSS, traversal, command injection) | 130 | 98% | 2 missed |
+| Added families (SSTI, Log4Shell, NoSQL, SSRF, LDAP, CRLF, deserialisation, code injection, XXE) | 82 | 100% | 0 missed |
+| **Unseen families** (prototype pollution, CSV injection, format string, XPath, JWT `none`, ...) | 52 | **62%** | 35% missed, 4% only flagged unusual |
+| Real traffic replayed from the Gate log | 207 | - | 0 false positives* |
+| Harmless but unusual input (URLs, code, maths, markdown, accents) | 71 | - | 4-7% false positives |
 
 \* the log also held two of my own test attacks, which were correctly flagged.
 
-What this means:
-- Known attack families are well covered; the models mostly add evasions the fixed rules miss.
-- Families the models never saw are mostly **not** caught (SSTI, NoSQL, LDAP and deserialisation almost
-  never). That is the gap the decoy and the Wheel (learning from what slips through) are for.
-- Lowering the block threshold catches more unseen attacks but flags more harmless input, so the
-  threshold is a trade-off, not a free setting (the sweep prints it).
+How to read this:
+- The "added families" row is high because I wrote rules and training data for those families
+  after the first evaluation exposed them as gaps, then wrote fresh payloads to test them. It shows
+  the rules work, not that the system generalises.
+- The **unseen families** row is the honest generalisation number: 62%, with the model
+  catching about half of what the rules never saw. It leaves out most of CSV injection, format
+  strings, JWT `none` and XPath.
+- Catching more unseen attacks costs false positives on harmless input; the sweep prints the
+  trade-off per threshold. Shadow mode exists to measure this on your own traffic first.
 - The corpora are small and hand-written, the traffic is one lab app, and the training data is
   synthetic. Real-world numbers will be worse.
 

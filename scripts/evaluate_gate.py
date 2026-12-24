@@ -23,7 +23,7 @@ from brain.brain import Brain
 from brain.rules import match_rules
 from gate.config import Settings
 from gate.main import create_app
-from scripts.eval_corpus import BENIGN_ODD, KNOWN, UNSEEN
+from scripts.eval_corpus import ADDED, BENIGN_ODD, KNOWN, UNSEEN
 
 SEARCH = "/rest/products/search"
 LOGIN = "/rest/user/login"
@@ -40,7 +40,8 @@ def attack_requests(corpus: dict[str, tuple[str, ...]]):
 def odd_normal_requests():
     """Unusual-looking but harmless input, in a query parameter and in a JSON body."""
     for text in BENIGN_ODD:
-        yield "odd", "GET", SEARCH, f"q={quote(text, safe='')}", ""
+        if "\n" not in text:  # a line break in a URL query is treated as header injection
+            yield "odd", "GET", SEARCH, f"q={quote(text, safe='')}", ""
         yield "odd", "POST", "/api/Feedbacks", "", json.dumps({"comment": text, "rating": 4})
 
 
@@ -117,12 +118,12 @@ def listing(title: str, results: list[tuple[str, str, str]], outcomes: set[str])
 def sweep(model_dir: Path, attacks, normal, odd, thresholds: list[float | None]) -> str:
     """Detection vs false positives as the Brain's block threshold moves."""
     lines = ["### Block-threshold sweep (fixed rules + Brain pattern model)", "",
-             "| threshold | known attacks caught | unseen families caught | real normal flagged | odd-but-normal flagged |", "|---|---|---|---|---|"]
+             "| threshold | known | added families | unseen families | real normal flagged | odd-but-normal flagged |", "|---|---|---|---|---|---|"]
     for threshold in thresholds:
         brain = Brain.load(model_dir, block_threshold=threshold)
         label = "saved" if threshold is None else f"{threshold:g}"
         cells = []
-        for requests in (attacks["known"], attacks["unseen"], normal, odd):
+        for requests in (attacks["known"], attacks["added"], attacks["unseen"], normal, odd):
             hits = 0
             for _, _, path, query, body in requests:
                 hits += bool(match_rules(path, query, body)) or brain.assess(path, query, body).verdict == "attack"
@@ -141,7 +142,7 @@ def main() -> None:
     brain = Brain.load(args.models)
     if not brain.loaded:
         raise SystemExit(f"no models in {args.models}; run `python -m brain.train` first")
-    known, unseen = list(attack_requests(KNOWN)), list(attack_requests(UNSEEN))
+    known, added, unseen = list(attack_requests(KNOWN)), list(attack_requests(ADDED)), list(attack_requests(UNSEEN))
     own = {(SEARCH, f"q={quote(p, safe='')}") for _, ps in KNOWN.items() for p in ps}
     normal = [("normal", "GET", path, query, "") for path, query in normal_requests(args.log, own)]
 
@@ -153,7 +154,7 @@ def main() -> None:
             rate_limit_requests=10**9, ban_after_blocks=10**9,
         )
         results, raw = {}, {}
-        for name, requests in (("known attacks", known), ("unseen families", unseen),
+        for name, requests in (("known attacks", known), ("added families", added), ("unseen families", unseen),
                                ("real normal traffic", normal), ("odd normal input", odd)):
             settings = replace(base, sqlite_path=str(Path(folder) / f"{name.replace(' ', '_')}.db"))
             raw[name] = run_gate(settings, brain, requests)
@@ -162,13 +163,17 @@ def main() -> None:
     print(table("Known attack families (SQLi, XSS, traversal, command injection)", {
         k: v for k, v in results["known attacks"].items()}))
     print()
-    print(table("Unseen attack families (never in training data)", results["unseen families"]))
+    print(table("Added families (rules + training data exist; payloads written afterwards)", results["added families"]))
+    print()
+    print(table("Unseen attack families (no rules, no training data)", results["unseen families"]))
     print()
     print(table("Real normal traffic replayed from the Gate log", {"ALL": summarise(raw["real normal traffic"])["ALL"]}))
     print()
     print(table("Odd-but-harmless input (URLs, JSON, code, accents, math...)", {"ALL": summarise(raw["odd normal input"])["ALL"]}))
     print()
     print(listing("Missed known attacks", raw["known attacks"], {"missed"}))
+    print()
+    print(listing("Missed added-family attacks", raw["added families"], {"missed"}))
     print()
     print(listing("Missed unseen-family attacks", raw["unseen families"], {"missed"}))
     print()
@@ -177,7 +182,7 @@ def main() -> None:
     print(listing("Odd-but-harmless inputs that were flagged (false positives)", raw["odd normal input"], {"rule", "brain", "unusual"}))
     if args.sweep:
         print()
-        print(sweep(args.models, {"known": known, "unseen": unseen}, normal, odd, [None, 0.2, 0.3, 0.4, 0.5, 0.7]))
+        print(sweep(args.models, {"known": known, "added": added, "unseen": unseen}, normal, odd, [None, 0.2, 0.3, 0.4, 0.5, 0.7]))
 
 
 if __name__ == "__main__":
