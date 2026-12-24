@@ -11,7 +11,7 @@ JSON = "application/json; charset=utf-8"
 GUARD = ExitGuard(GuardLimits(max_bytes=2_000_000, bulk_rows=150, max_emails=15))
 
 BCRYPT_HASH = "$2b$10$" + "a" * 53
-MD5_HASH = "0192023a7bbd73250516f069df18b500"
+MD5_HASH = "0123456789abcdef0123456789abcdef"
 
 
 def rows(count: int, **extra) -> bytes:

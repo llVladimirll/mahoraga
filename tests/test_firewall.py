@@ -13,6 +13,10 @@ from gate.config import Settings
 from gate.main import create_app
 
 
+# Fake 32-hex "password hash" used as leaked data in Exit Guard tests.
+FAKE_HASH = "0123456789abcdef" * 2
+
+
 def ok(request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, text="app")
 
@@ -101,18 +105,18 @@ def make_leaky_client(settings: Settings, body: bytes, content_type="application
 def test_leaking_response_is_blocked_and_logged(settings):
     import json
 
-    leak = json.dumps({"password": "0192023a7bbd73250516f069df18b500"}).encode()
+    leak = json.dumps({"password": FAKE_HASH}).encode()
     with make_leaky_client(settings, leak) as client:
         response = client.get("/api/Users")
     assert response.status_code == 502
-    assert "0192023a" not in response.text
+    assert FAKE_HASH[:8] not in response.text
     assert logged_attacks(settings) == [("testclient", "exit-guard:password-hash", "response-blocked")]
 
 
 def test_response_leak_does_not_count_as_a_strike(settings):
     import json
 
-    leak = json.dumps({"password": "0192023a7bbd73250516f069df18b500"}).encode()
+    leak = json.dumps({"password": FAKE_HASH}).encode()
     with make_leaky_client(settings, leak) as client:
         for _ in range(5):  # ban threshold is 3 in these settings
             assert client.get("/api/Users").status_code == 502
@@ -123,6 +127,6 @@ def test_response_leak_does_not_count_as_a_strike(settings):
 def test_exit_guard_can_be_disabled(settings):
     import json
 
-    leak = json.dumps({"password": "0192023a7bbd73250516f069df18b500"}).encode()
+    leak = json.dumps({"password": FAKE_HASH}).encode()
     with make_leaky_client(replace(settings, exit_guard_enabled=False), leak) as client:
         assert client.get("/api/Users").status_code == 200

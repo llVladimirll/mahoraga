@@ -1,0 +1,4 @@
+# Fake 'leaked hash' fixture in tests (public Juice Shop demo value), fixed in a later commit.
+1dab7ab834da1d77df4b76e2e2d5a5f98609eeff:tests/test_firewall.py:generic-api-key:104
+1dab7ab834da1d77df4b76e2e2d5a5f98609eeff:tests/test_firewall.py:generic-api-key:115
+1dab7ab834da1d77df4b76e2e2d5a5f98609eeff:tests/test_firewall.py:generic-api-key:126
