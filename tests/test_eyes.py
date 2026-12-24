@@ -7,6 +7,7 @@ from brain.eyes import (
     MAX_DECODE_ROUNDS,
     extract_features,
     normalise,
+    body_parts,
     normalise_detailed,
     request_text,
     shannon_entropy,
@@ -100,3 +101,15 @@ def test_entropy():
     assert shannon_entropy("") == 0.0
     assert shannon_entropy("aaaa") == 0.0
     assert shannon_entropy("abcd") == pytest.approx(2.0)
+
+
+def test_json_bodies_are_read_through_their_values():
+    assert sorted(body_parts('{"comment": "#1 best juice", "rating": 5}')) == ["#1 best juice", "comment", "rating"]
+    assert "' OR 1=1--" in body_parts('{"user": {"email": ["\' OR 1=1--"]}}')
+
+
+def test_non_json_bodies_are_inspected_as_is():
+    assert body_parts("a=b&c=d") == ["a=b&c=d"]
+    assert body_parts('{"broken": ') == ['{"broken": ']
+    assert body_parts("[]") == ["[]"]
+    assert body_parts("123") == ["123"]

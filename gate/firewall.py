@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from redis.exceptions import RedisError
 
 from brain.brain import Brain
+from brain.eyes import body_parts
 from brain.rules import match_rules
 from exit_guard.guard import ExitGuard, GuardLimits
 from gate.config import Settings
@@ -71,7 +72,7 @@ class Firewall:
             return early
 
         text = body.decode("utf-8", errors="ignore")
-        rule = match_rules(path, query, text)
+        rule = match_rules(path, query, *body_parts(text))
         if rule:
             await self._record(client_ip, method, path, query, rule.id, "blocked")
             await self._add_strike(client_ip)

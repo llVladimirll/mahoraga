@@ -6,6 +6,7 @@ same canonical text. ``extract_features`` summarises that text as numbers.
 """
 
 import html
+import json
 import math
 import re
 import unicodedata
@@ -67,6 +68,32 @@ def normalise(text: str) -> str:
 def request_text(path: str, query: str, body: str) -> str:
     """One string for rules and models: path, query and body, normalised separately."""
     return " | ".join(normalise(part) for part in (path, query, body))
+
+
+def body_parts(body: str) -> list[str]:
+    """What to inspect in a request body.
+
+    A JSON body is inspected through its keys and string values, not its raw
+    text: the quotes that delimit JSON strings are not part of what the user
+    typed, and would otherwise look like a quote followed by a comment marker.
+    Anything that is not JSON is inspected as it is.
+    """
+    try:
+        document = json.loads(body)
+    except ValueError:
+        return [body]
+    parts: list[str] = []
+    stack = [document]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            parts.append(item)
+        elif isinstance(item, dict):
+            parts.extend(str(key) for key in item)
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return parts or [body]
 
 
 def request_features(path: str, query: str, body: str) -> list[float]:

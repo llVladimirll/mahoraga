@@ -117,3 +117,11 @@ def test_old_database_is_upgraded_in_place(tmp_path):
                action="shadow-block", score=0.9, verdict="attack")
     rows = log.recent()
     assert [r["score"] for r in rows] == [0.9, None]  # new row kept its score; old row survived
+
+
+def test_json_text_starting_with_a_hash_is_not_blocked_but_injection_still_is(settings):
+    with client_for(settings) as client:
+        harmless = client.post("/api/Feedbacks", json={"comment": "#1 best juice", "rating": 5})
+        attack = client.post("/rest/user/login", json={"email": "' OR 1=1--", "password": "x"})
+    assert harmless.status_code == 200
+    assert attack.status_code == 403
