@@ -18,7 +18,6 @@ services:
     depends_on:
       - juice-shop
       - redis
-      - decoy
 
   # Protected app. Reachable only through the Gate (no published port).
   juice-shop:
@@ -31,7 +30,10 @@ services:
   # Honeypot: answers with fake data described by a YAML profile (decoy/profiles/).
   # It sits on a network with no route to the real app, Redis or the internet, and
   # nothing in it is writable: if it were ever compromised, there is nothing to steal.
+  # Optional: not started unless you ask (`docker compose --profile decoy up`, or
+  # COMPOSE_PROFILES=decoy in .env). The Gate works without it.
   decoy:
+    profiles: ["decoy"]
     image: ${DECOY_IMAGE:-mahoraga-decoy:local}
     build:
       context: .

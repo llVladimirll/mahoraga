@@ -126,7 +126,8 @@ class Firewall:
                 await self._add_strike(client_ip)
                 return Decision(403, "brain:pattern")
         elif assessment.verdict == "unusual":
-            # Phase 5 will send these to the decoy; until then they are only logged.
+            # With the decoy off (the default) an unusual request is forwarded to the real app
+            # and flagged in the attack log, so it can be reviewed and used as a training sample.
             await self._record(client_ip, method, path, query, "brain:anomaly", "unusual",
                                assessment.score, "unusual", assessment.anomaly)
         return None

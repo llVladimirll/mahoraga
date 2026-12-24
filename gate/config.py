@@ -9,6 +9,9 @@ def _optional_float(name: str) -> float | None:
     return float(value) if value else None
 
 
+DECOY_MODES = ("off", "shadow", "on")
+
+
 @dataclass(frozen=True)
 class Settings:
     """Runtime configuration for the Gate."""
@@ -31,6 +34,15 @@ class Settings:
     exit_guard_max_bytes: int = 2_000_000
     exit_guard_bulk_rows: int = 150
     exit_guard_max_emails: int = 15
+    # The decoy is optional. off = never used: unusual requests are forwarded and flagged.
+    # shadow = log where requests would go, but still forward. on = send them to the decoy.
+    decoy_mode: str = "off"
+    decoy_url: str = "http://decoy:8081"
+    decoy_sticky_seconds: int = 600
+
+    def __post_init__(self) -> None:
+        if self.decoy_mode not in DECOY_MODES:
+            raise ValueError(f"DECOY_MODE must be one of {DECOY_MODES}, got {self.decoy_mode!r}")
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -53,4 +65,7 @@ class Settings:
             exit_guard_max_bytes=int(os.environ.get("EXIT_GUARD_MAX_BYTES", "2000000")),
             exit_guard_bulk_rows=int(os.environ.get("EXIT_GUARD_BULK_ROWS", "150")),
             exit_guard_max_emails=int(os.environ.get("EXIT_GUARD_MAX_EMAILS", "15")),
+            decoy_mode=os.environ.get("DECOY_MODE", "off").strip().lower(),
+            decoy_url=os.environ.get("DECOY_URL", "http://decoy:8081").rstrip("/"),
+            decoy_sticky_seconds=int(os.environ.get("DECOY_STICKY_SECONDS", "600")),
         )

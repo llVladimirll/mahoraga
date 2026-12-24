@@ -130,8 +130,18 @@ Safety by construction:
 - Data is random per start (set `DECOY_SEED` to pin it). There are no card numbers or password
   hashes, on purpose.
 
-Status: the decoy service exists and is tested. Routing suspicious requests to it, and saving
-what it sees as training samples, come next.
+The decoy is **optional**. It only starts when you ask for it (`docker compose --profile decoy up`
+or `COMPOSE_PROFILES=decoy` in `.env`), and the Gate does not depend on it. `DECOY_MODE` sets what
+the Gate does with unusual requests:
+
+| `DECOY_MODE` | Unusual request |
+|---|---|
+| `off` (default) | forwarded to the real app and flagged `unusual` in the attack log |
+| `shadow` | same, and the log also says where it would have gone |
+| `on` | sent to the decoy |
+
+Status: the decoy service exists and is tested, and `off` is fully working. Routing to the decoy
+(`shadow` and `on`) and saving what it sees as training samples come next.
 
 ## Exit Guard
 
