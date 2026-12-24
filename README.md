@@ -52,3 +52,7 @@ to turn it off.
 
 Host protection (file integrity, process monitoring, SSH guard) and a CVE
 watcher are out of scope for now.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
