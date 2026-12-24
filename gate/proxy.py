@@ -31,6 +31,9 @@ def build_upstream_headers(request: Request, client_ip: str) -> dict[str, str]:
     previous = request.headers.get("x-forwarded-for")
     headers["x-forwarded-for"] = f"{previous}, {client_ip}" if previous else client_ip
     headers["x-forwarded-proto"] = request.url.scheme
+    # Ask the app for plain bodies: the Gate (and later Exit Guard) must read
+    # responses, and httpx cannot decode every encoding a browser accepts (br, zstd).
+    headers["accept-encoding"] = "identity"
     return headers
 
 

@@ -162,3 +162,16 @@ def test_query_and_path_are_forwarded_byte_for_byte():
         client.get("/a%2Fb/c?q=apple%20pie&e=%27hi%27+there&x=a%2Bb")
 
     assert seen["target"] == b"/a%2Fb/c?q=apple%20pie&e=%27hi%27+there&x=a%2Bb"
+
+
+def test_upstream_is_asked_for_uncompressed_content():
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["ae"] = request.headers["accept-encoding"]
+        return httpx.Response(200)
+
+    with make_client(handler) as client:
+        client.get("/", headers={"Accept-Encoding": "gzip, deflate, br, zstd"})
+
+    assert seen["ae"] == "identity"
