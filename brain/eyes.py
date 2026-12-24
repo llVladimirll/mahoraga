@@ -1,0 +1,134 @@
+"""Eyes: turn raw request text into a normalised form and numeric features.
+
+Attackers hide payloads behind encodings, odd casing, comments and Unicode
+tricks. ``normalise`` undoes those tricks so rules and models always see the
+same canonical text. ``extract_features`` summarises that text as numbers.
+"""
+
+import html
+import math
+import re
+import unicodedata
+from collections import Counter
+from dataclasses import dataclass
+from urllib.parse import unquote_plus
+
+MAX_DECODE_ROUNDS = 5
+
+_VERSION_COMMENT = re.compile(r"/\*!\d*")  # MySQL /*!50000 union */ executes its content
+_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
+_WHITESPACE = re.compile(r"\s+")
+
+
+@dataclass(frozen=True)
+class Normalised:
+    """Canonical text plus what had to be undone to get there."""
+
+    text: str
+    decode_rounds: int  # more than 1 means the input was encoded more than once
+    comments: int  # SQL-style comments that were removed
+
+
+def _decode_once(text: str) -> str:
+    return html.unescape(unquote_plus(text))
+
+
+def _drop_invisible(text: str) -> str:
+    """Remove control and zero-width characters, keeping ordinary whitespace."""
+    return "".join(
+        ch for ch in text if ch.isspace() or unicodedata.category(ch) not in ("Cc", "Cf")
+    )
+
+
+def normalise_detailed(text: str) -> Normalised:
+    """Decode, de-obfuscate and lowercase ``text``."""
+    rounds = 0
+    while rounds < MAX_DECODE_ROUNDS:
+        decoded = _decode_once(text)
+        if decoded == text:
+            break
+        text, rounds = decoded, rounds + 1
+
+    text = unicodedata.normalize("NFKC", text)  # full-width '＜' becomes '<'
+    text = _drop_invisible(text)
+
+    text, versioned = _VERSION_COMMENT.subn(" ", text)
+    text, plain = _COMMENT.subn(" ", text)
+    text = text.replace("*/", " ")
+    text = _WHITESPACE.sub(" ", text).strip().lower()
+    return Normalised(text, rounds, versioned + plain)
+
+
+def normalise(text: str) -> str:
+    """Canonical lowercase text, with encodings, comments and tricks removed."""
+    return normalise_detailed(text).text
+
+
+def request_text(path: str, query: str, body: str) -> str:
+    """One string for rules and models: path, query and body, normalised separately."""
+    return " | ".join(normalise(part) for part in (path, query, body))
+
+
+# --- numeric features -------------------------------------------------------
+
+_SQL_WORDS = re.compile(
+    r"\b(select|union|insert|update|delete|drop|sleep|benchmark|information_schema"
+    r"|having|waitfor|exec|concat|char)\b"
+)
+_BOOLEAN_EXPR = re.compile(r"\b(or|and)\b\s+['\"]?\w+['\"]?\s*=\s*['\"]?\w+")
+_SCRIPT_WORDS = re.compile(
+    r"(<\s*/?\s*script|javascript:|\bon\w+\s*=|\balert\s*\(|\beval\s*\(|document\.\w+|<\s*iframe)"
+)
+_TRAVERSAL = re.compile(r"\.\.[/\\]")
+_SHELL_META = re.compile(r"[;|&`$]")
+
+FEATURE_NAMES: tuple[str, ...] = (
+    "length",
+    "special_ratio",
+    "digit_ratio",
+    "upper_ratio",
+    "percent_ratio",
+    "entropy",
+    "decode_rounds",
+    "comments",
+    "sql_words",
+    "boolean_exprs",
+    "script_words",
+    "traversals",
+    "shell_meta",
+    "quotes",
+)
+
+
+def shannon_entropy(text: str) -> float:
+    """Bits of entropy per character (0 for empty or constant text)."""
+    if not text:
+        return 0.0
+    total = len(text)
+    return -sum(n / total * math.log2(n / total) for n in Counter(text).values())
+
+
+def _ratio(count: int, total: int) -> float:
+    return count / total if total else 0.0
+
+
+def extract_features(raw: str) -> list[float]:
+    """Numeric summary of ``raw``, in the order of ``FEATURE_NAMES``."""
+    norm = normalise_detailed(raw)
+    text = norm.text
+    return [
+        float(len(text)),
+        _ratio(sum(not (c.isalnum() or c.isspace()) for c in text), len(text)),
+        _ratio(sum(c.isdigit() for c in text), len(text)),
+        _ratio(sum(c.isupper() for c in raw), len(raw)),
+        _ratio(raw.count("%"), len(raw)),
+        shannon_entropy(text),
+        float(norm.decode_rounds),
+        float(norm.comments),
+        float(len(_SQL_WORDS.findall(text))),
+        float(len(_BOOLEAN_EXPR.findall(text))),
+        float(len(_SCRIPT_WORDS.findall(text))),
+        float(len(_TRAVERSAL.findall(text))),
+        float(len(_SHELL_META.findall(text))),
+        float(text.count("'") + text.count('"')),
+    ]

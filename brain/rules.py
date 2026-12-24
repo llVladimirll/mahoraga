@@ -1,12 +1,13 @@
 """Keyword/pattern rules: instant checks for well-known attack shapes.
 
-Rules are generic and public; they carry no tuned thresholds. The light
-normalisation here is a stand-in that Phase 4 (Eyes) will replace.
+Rules are generic and public; they carry no tuned thresholds. Text is
+normalised by Eyes first, so encodings and obfuscation do not hide a payload.
 """
 
 import re
 from dataclasses import dataclass
-from urllib.parse import unquote_plus
+
+from brain.eyes import normalise
 
 MAX_INSPECTED_CHARS = 65_536
 
@@ -34,14 +35,6 @@ RULES: tuple[Rule, ...] = (
     _rule("path-traversal", r"\.\.[/\\]"),
     _rule("cmd-injection", r"[;|&`]\s*(cat|ls|id|whoami|wget|curl|nc|bash|sh)\b|\$\("),
 )
-
-
-def normalise(text: str) -> str:
-    """Decode (twice, for double encoding), lowercase, and neutralise /**/ comments."""
-    for _ in range(2):
-        text = unquote_plus(text)
-    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.DOTALL)
-    return text.lower()
 
 
 def match_rules(*parts: str) -> Rule | None:
