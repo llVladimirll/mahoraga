@@ -20,7 +20,8 @@ from fakeredis import FakeAsyncRedis
 from fastapi.testclient import TestClient
 
 from brain.brain import Brain
-from brain.rules import match_rules
+from brain.eyes import body_parts
+from brain.rules import match_request
 from gate.config import Settings
 from gate.main import create_app
 from scripts.eval_corpus import ADDED, BENIGN_ODD, KNOWN, UNSEEN
@@ -126,7 +127,7 @@ def sweep(model_dir: Path, attacks, normal, odd, thresholds: list[float | None])
         for requests in (attacks["known"], attacks["added"], attacks["unseen"], normal, odd):
             hits = 0
             for _, _, path, query, body in requests:
-                hits += bool(match_rules(path, query, body)) or brain.assess(path, query, body).verdict == "attack"
+                hits += bool(match_request(path, query, body_parts(body))) or brain.assess(path, query, body).verdict == "attack"
             cells.append(f"{hits}/{len(requests)} ({hits / len(requests):.0%})")
         lines.append(f"| {label} | " + " | ".join(cells) + " |")
     return "\n".join(lines)

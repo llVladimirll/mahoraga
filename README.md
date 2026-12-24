@@ -73,10 +73,11 @@ templates, on replayed real traffic, and on harmless but unusual input. One run:
 | Known families (SQLi, XSS, traversal, command injection) | 130 | 98% | 2 missed |
 | Added families (SSTI, Log4Shell, NoSQL, SSRF, LDAP, CRLF, deserialisation, code injection, XXE) | 82 | 100% | 0 missed |
 | **Unseen families** (prototype pollution, CSV injection, format string, XPath, JWT `none`, ...) | 52 | **62%** | 35% missed, 4% only flagged unusual |
-| Real traffic replayed from the Gate log | 207 | - | 0 false positives* |
-| Harmless but unusual input (URLs, code, maths, markdown, accents) | 71 | - | 4-7% false positives |
+| Real traffic replayed from the Gate log | 216 | - | 1 false positive* |
+| Harmless but unusual input (URLs, code, maths, markdown, accents) | 71 | - | 4 flagged (6%) |
 
-\* the log also held two of my own test attacks, which were correctly flagged.
+\* two more flagged requests were my own test attacks, correctly flagged. The false positive is a
+harmless `?q={{name}}` that I typed while testing; the Brain scores it like a template injection.
 
 How to read this:
 - The "added families" row is high because I wrote rules and training data for those families
