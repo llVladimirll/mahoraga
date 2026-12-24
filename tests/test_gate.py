@@ -175,3 +175,24 @@ def test_upstream_is_asked_for_uncompressed_content():
         client.get("/", headers={"Accept-Encoding": "gzip, deflate, br, zstd"})
 
     assert seen["ae"] == "identity"
+
+
+def test_repeated_response_headers_are_not_merged():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            302,
+            headers=[
+                ("set-cookie", "a=1; Path=/; HttpOnly"),
+                ("set-cookie", "b=2; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/"),
+                ("location", "/next"),
+            ],
+        )
+
+    with make_client(handler) as client:
+        response = client.get("/", follow_redirects=False)
+
+    assert response.headers.get_list("set-cookie") == [
+        "a=1; Path=/; HttpOnly",
+        "b=2; Expires=Wed, 21 Oct 2026 07:28:00 GMT; Path=/",
+    ]
+    assert response.headers["location"] == "/next"

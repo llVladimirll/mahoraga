@@ -1,5 +1,7 @@
 """Forwarding logic: send a request to the upstream app and relay the reply."""
 
+from collections.abc import Iterable
+
 import httpx
 from fastapi import Request, Response
 
@@ -20,20 +22,27 @@ HOP_BY_HOP = frozenset(
 RECOMPUTED = frozenset({"host", "content-length"})
 
 
-def filter_headers(headers, *, drop: frozenset[str]) -> dict[str, str]:
-    """Return headers without the ones in ``drop`` (case-insensitive)."""
-    return {k: v for k, v in headers.items() if k.lower() not in drop}
+def filter_headers(
+    headers: Iterable[tuple[str, str]], *, drop: frozenset[str]
+) -> list[tuple[str, str]]:
+    """Return header pairs without the ones in ``drop`` (case-insensitive).
+
+    Works on a list of pairs, not a dict, so repeated headers such as
+    several ``Set-Cookie`` lines survive intact.
+    """
+    return [(k, v) for k, v in headers if k.lower() not in drop]
 
 
-def build_upstream_headers(request: Request, client_ip: str) -> dict[str, str]:
+def build_upstream_headers(request: Request, client_ip: str) -> list[tuple[str, str]]:
     """Headers for the upstream request, with forwarding info added."""
-    headers = filter_headers(request.headers, drop=HOP_BY_HOP | RECOMPUTED)
     previous = request.headers.get("x-forwarded-for")
-    headers["x-forwarded-for"] = f"{previous}, {client_ip}" if previous else client_ip
-    headers["x-forwarded-proto"] = request.url.scheme
+    replaced = {"x-forwarded-for", "x-forwarded-proto", "accept-encoding"}
+    headers = filter_headers(request.headers.items(), drop=HOP_BY_HOP | RECOMPUTED | replaced)
+    headers.append(("x-forwarded-for", f"{previous}, {client_ip}" if previous else client_ip))
+    headers.append(("x-forwarded-proto", request.url.scheme))
     # Ask the app for plain bodies: the Gate (and later Exit Guard) must read
     # responses, and httpx cannot decode every encoding a browser accepts (br, zstd).
-    headers["accept-encoding"] = "identity"
+    headers.append(("accept-encoding", "identity"))
     return headers
 
 
@@ -59,7 +68,10 @@ async def forward(
         content=body,
     )
     # httpx already decoded the body, so drop encoding/length headers.
-    headers = filter_headers(
-        upstream.headers, drop=HOP_BY_HOP | {"content-length", "content-encoding"}
+    response = Response(content=upstream.content, status_code=upstream.status_code)
+    pairs = filter_headers(
+        upstream.headers.multi_items(), drop=HOP_BY_HOP | {"content-length", "content-encoding"}
     )
-    return Response(content=upstream.content, status_code=upstream.status_code, headers=headers)
+    for name, value in pairs:
+        response.headers.append(name, value)  # append keeps repeated headers
+    return response

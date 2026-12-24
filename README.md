@@ -24,6 +24,13 @@ pip install -r gate/requirements.txt
 pytest
 ```
 
+## Known limitations
+
+- **WebSockets are not proxied.** The Gate handles plain HTTP only. A WebSocket
+  upgrade is refused (400) and clients such as socket.io fall back to HTTP
+  long-polling, which the Gate fully inspects. Passing WebSocket frames through
+  blindly would bypass the rules, so it is left out until frames can be inspected.
+
 ## Future work
 
 Host protection (file integrity, process monitoring, SSH guard) and a CVE
