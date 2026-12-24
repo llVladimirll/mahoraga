@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request, Response
 from redis.asyncio import Redis
 
 from gate.access_log import log_request, setup_logging
+from brain.brain import Brain
 from gate.config import Settings
 from gate.firewall import Decision, Firewall
 from gate.proxy import forward
@@ -29,8 +30,9 @@ def create_app(
     settings: Settings | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     redis: Redis | None = None,
+    brain: Brain | None = None,
 ) -> FastAPI:
-    """Build the Gate app. ``transport`` and ``redis`` let tests replace I/O."""
+    """Build the Gate app. ``transport``, ``redis`` and ``brain`` let tests replace I/O."""
     settings = settings or Settings.from_env()
 
     @asynccontextmanager
@@ -43,8 +45,11 @@ def create_app(
             follow_redirects=False,
         )
         redis_client = redis or Redis.from_url(settings.redis_url)
+        models = brain or Brain.load(
+            settings.model_dir, settings.brain_block_threshold, settings.brain_anomaly_threshold
+        )
         app.state.firewall = Firewall(
-            settings, FastStore(redis_client), AttackLog(settings.sqlite_path)
+            settings, FastStore(redis_client), AttackLog(settings.sqlite_path), models
         )
         yield
         await app.state.client.aclose()

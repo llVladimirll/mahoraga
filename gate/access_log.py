@@ -23,6 +23,13 @@ def setup_logging(level: str = "INFO", log_file: str | None = None) -> logging.L
     for handler in handlers:
         handler.setFormatter(logging.Formatter("%(message)s"))
         logger.addHandler(handler)
+    # Application messages (Brain loading, fail-open warnings) use the "gate" logger family.
+    app_logger = logging.getLogger("gate")
+    app_logger.setLevel(level)
+    if not app_logger.handlers:
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+        app_logger.addHandler(handler)
     return logger
 
 

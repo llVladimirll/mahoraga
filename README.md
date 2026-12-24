@@ -20,7 +20,7 @@ Then open http://127.0.0.1:8080 — traffic flows Gate → Juice Shop.
 ## Tests
 
 ```
-pip install -r gate/requirements.txt
+pip install -r gate/requirements.txt -r brain/requirements-train.txt
 pytest
 ```
 
@@ -41,6 +41,26 @@ traffic looks like. The data is synthetic and generated from templates with
 evasion mutations; one slice of attack templates is held out to measure how well
 the models generalise. Treat the numbers as a lower bound on difficulty, not as
 real-world performance.
+
+## The Brain
+
+Each request is checked in this order: ban, rate limit, fixed rules, then the
+trained models (if present in `data/models`). With no models the Gate runs on the
+fixed rules only.
+
+| Verdict | Meaning | What happens |
+|---|---|---|
+| attack | the pattern model is confident | `BRAIN_MODE=shadow` (default): logged only. `enforce`: blocked with 403 and counted as a strike |
+| unusual | unlike normal traffic (anomaly detector) | logged and forwarded (the decoy will take these in a later phase) |
+| normal | neither | forwarded, nothing logged |
+
+Start in `shadow`, review `brain:*` rows in the attack log, then switch to
+`enforce`. Thresholds come from training; override them with
+`BRAIN_BLOCK_THRESHOLD` / `BRAIN_ANOMALY_THRESHOLD`.
+
+Model files are Python pickles: anyone who can write to `data/models` can run
+code in the Gate. Keep that folder private and never load models from untrusted
+sources.
 
 ## Exit Guard
 

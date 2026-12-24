@@ -6,17 +6,8 @@ import joblib
 import numpy as np
 import pytest
 
-from brain import datagen, train
+from brain import train
 from brain.eyes import request_features, request_text
-
-
-@pytest.fixture(scope="module")
-def trained(tmp_path_factory):
-    folder = tmp_path_factory.mktemp("model")
-    data = folder / "dataset.csv"
-    datagen.write_csv(datagen.generate(seed=3, scale=0.25), data)
-    report = train.train(data, folder / "models", seed=3, fast=True)
-    return folder / "models", report
 
 
 def test_files_are_written(trained):

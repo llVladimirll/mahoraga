@@ -4,6 +4,11 @@ import os
 from dataclasses import dataclass
 
 
+def _optional_float(name: str) -> float | None:
+    value = os.environ.get(name, "").strip()
+    return float(value) if value else None
+
+
 @dataclass(frozen=True)
 class Settings:
     """Runtime configuration for the Gate."""
@@ -18,6 +23,10 @@ class Settings:
     rate_limit_window: int = 60
     ban_after_blocks: int = 5
     ban_seconds: int = 900
+    brain_mode: str = "shadow"  # shadow = score and log only; enforce = the model may block
+    model_dir: str = "data/models"
+    brain_block_threshold: float | None = None  # None = use the threshold saved with the model
+    brain_anomaly_threshold: float | None = None
     exit_guard_enabled: bool = True
     exit_guard_max_bytes: int = 2_000_000
     exit_guard_bulk_rows: int = 150
@@ -36,6 +45,10 @@ class Settings:
             rate_limit_window=int(os.environ.get("RATE_LIMIT_WINDOW_SECONDS", "60")),
             ban_after_blocks=int(os.environ.get("BAN_AFTER_BLOCKS", "5")),
             ban_seconds=int(os.environ.get("BAN_SECONDS", "900")),
+            brain_mode=os.environ.get("BRAIN_MODE", "shadow").lower(),
+            model_dir=os.environ.get("MODEL_DIR", "data/models"),
+            brain_block_threshold=_optional_float("BRAIN_BLOCK_THRESHOLD"),
+            brain_anomaly_threshold=_optional_float("BRAIN_ANOMALY_THRESHOLD"),
             exit_guard_enabled=os.environ.get("EXIT_GUARD_ENABLED", "true").lower() == "true",
             exit_guard_max_bytes=int(os.environ.get("EXIT_GUARD_MAX_BYTES", "2000000")),
             exit_guard_bulk_rows=int(os.environ.get("EXIT_GUARD_BULK_ROWS", "150")),

@@ -29,6 +29,7 @@ def settings(tmp_path) -> Settings:
         log_level="INFO",
         log_file=None,
         sqlite_path=str(tmp_path / "attacks.db"),
+        model_dir=str(tmp_path / "no-models"),
         rate_limit_requests=5,
         rate_limit_window=60,
         ban_after_blocks=3,

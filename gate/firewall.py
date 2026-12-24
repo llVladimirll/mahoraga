@@ -1,4 +1,4 @@
-"""Request pipeline: ban check, rate limit, keyword rules."""
+"""Request pipeline: ban check, rate limit, keyword rules, Brain."""
 
 import asyncio
 import logging
@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from redis.exceptions import RedisError
 
+from brain.brain import Brain
 from brain.rules import match_rules
 from exit_guard.guard import ExitGuard, GuardLimits
 from gate.config import Settings
@@ -27,10 +28,13 @@ class Decision:
 class Firewall:
     """Decides whether a request may be forwarded. Returns None to allow."""
 
-    def __init__(self, settings: Settings, store: FastStore, attack_log: AttackLog) -> None:
+    def __init__(
+        self, settings: Settings, store: FastStore, attack_log: AttackLog, brain: Brain | None = None
+    ) -> None:
         self._s = settings
         self._store = store
         self._attacks = attack_log
+        self._brain = brain or Brain()
         self._exit_guard = ExitGuard(
             GuardLimits(
                 max_bytes=settings.exit_guard_max_bytes,
@@ -61,37 +65,85 @@ class Firewall:
     async def inspect(
         self, *, client_ip: str, method: str, path: str, query: str, body: bytes
     ) -> Decision | None:
+        """Return a Decision to stop the request, or None to let it through."""
+        early = await self._check_ban_and_rate(client_ip, method, path, query)
+        if early:
+            return early
+
+        text = body.decode("utf-8", errors="ignore")
+        rule = match_rules(path, query, text)
+        if rule:
+            await self._record(client_ip, method, path, query, rule.id, "blocked")
+            await self._add_strike(client_ip)
+            return Decision(403, rule.id)
+        return await self._check_brain(client_ip, method, path, query, text)
+
+    async def _check_ban_and_rate(
+        self, client_ip: str, method: str, path: str, query: str
+    ) -> Decision | None:
         try:
-            return await self._inspect(client_ip, method, path, query, body)
+            if await self._store.is_banned(client_ip):
+                return Decision(403, "banned")
+            count = await self._store.count_request(client_ip, self._s.rate_limit_window)
         except RedisError:
             # Fail open: a memory outage must not take the protected app down.
-            log.warning("fast memory unavailable; request allowed without checks")
+            # Rules and the Brain below do not need Redis, so they still run.
+            log.warning("fast memory unavailable; skipping ban and rate-limit checks")
             return None
-
-    async def _inspect(
-        self, client_ip: str, method: str, path: str, query: str, body: bytes
-    ) -> Decision | None:
-        if await self._store.is_banned(client_ip):
-            return Decision(403, "banned")
-
-        count = await self._store.count_request(client_ip, self._s.rate_limit_window)
         if count > self._s.rate_limit_requests:
             await self._record(client_ip, method, path, query, "rate-limit", "throttled")
             return Decision(429, "rate-limit", retry_after=self._s.rate_limit_window)
+        return None
 
-        rule = match_rules(path, query, body.decode("utf-8", errors="ignore"))
-        if rule:
-            await self._record(client_ip, method, path, query, rule.id, "blocked")
+    async def _add_strike(self, client_ip: str) -> None:
+        """Count a blocked request against ``client_ip`` and ban repeat offenders."""
+        try:
             strikes = await self._store.add_strike(client_ip, self._s.ban_seconds)
             if strikes >= self._s.ban_after_blocks:
                 await self._store.ban(client_ip, self._s.ban_seconds)
-            return Decision(403, rule.id)
+        except RedisError:
+            log.warning("fast memory unavailable; strike not recorded")
+
+    async def _check_brain(
+        self, client_ip: str, method: str, path: str, query: str, body: str
+    ) -> Decision | None:
+        """Ask the trained models. In shadow mode this only scores and logs."""
+        if not self._brain.loaded:
+            return None
+        try:
+            assessment = await asyncio.to_thread(self._brain.assess, path, query, body)
+        except Exception:  # a model fault must never stop traffic
+            log.exception("brain failed; request allowed")
+            return None
+
+        if assessment.verdict == "attack":
+            enforce = self._s.brain_mode == "enforce"
+            action = "blocked" if enforce else "shadow-block"
+            await self._record(client_ip, method, path, query, "brain:pattern", action,
+                               assessment.score, "attack", assessment.anomaly)
+            if enforce:
+                await self._add_strike(client_ip)
+                return Decision(403, "brain:pattern")
+        elif assessment.verdict == "unusual":
+            # Phase 5 will send these to the decoy; until then they are only logged.
+            await self._record(client_ip, method, path, query, "brain:anomaly", "unusual",
+                               assessment.score, "unusual", assessment.anomaly)
         return None
 
     async def _record(
-        self, client_ip: str, method: str, path: str, query: str, rule: str, action: str
+        self,
+        client_ip: str,
+        method: str,
+        path: str,
+        query: str,
+        rule: str,
+        action: str,
+        score: float | None = None,
+        verdict: str | None = None,
+        anomaly: float | None = None,
     ) -> None:
         await asyncio.to_thread(
             self._attacks.record,
-            client_ip=client_ip, method=method, path=path, query=query, rule=rule, action=action,
+            client_ip=client_ip, method=method, path=path, query=query,
+            rule=rule, action=action, score=score, verdict=verdict, anomaly=anomaly,
         )

@@ -18,6 +18,7 @@ SETTINGS = Settings(
     upstream_timeout=5,
     log_level="INFO",
     log_file=None,
+    model_dir="/nonexistent",
 )
 
 
