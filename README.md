@@ -24,6 +24,24 @@ pip install -r gate/requirements.txt
 pytest
 ```
 
+## Training the Brain (offline)
+
+The repository ships no data and no trained models; you build your own. Training
+needs a few extra packages and is never run inside the Gate container.
+
+```
+pip install -r brain/requirements-train.txt
+python -m brain.datagen        # synthetic normal + attack requests -> data/train/dataset.csv
+python -m brain.train          # trains both models -> data/models/ (report: comparison.md)
+```
+
+Two pattern models are compared (TF-IDF character n-grams + Logistic Regression
+vs. Random Forest on numeric features) and an Isolation Forest learns what normal
+traffic looks like. The data is synthetic and generated from templates with
+evasion mutations; one slice of attack templates is held out to measure how well
+the models generalise. Treat the numbers as a lower bound on difficulty, not as
+real-world performance.
+
 ## Exit Guard
 
 Every response is scanned before it leaves the Gate. A response is replaced by a
