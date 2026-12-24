@@ -30,6 +30,13 @@ from brain.rules import match_rules
         ("q=1 /*!50000union*/ select 1", "sqli-union-select"),
         ("q=1 union%0aselect 1", "sqli-union-select"),
         ("file=%252e%252e%252fetc%252fpasswd", "path-traversal"),
+        ("file=/etc/passwd", "path-traversal-absolute"),
+        ("file=file:///etc/shadow", "path-traversal-absolute"),
+        ("/rest/products//proc/self/environ/reviews", "path-traversal-absolute"),
+        ("file=/PROC/SeLf/ENVirOn", "path-traversal-absolute"),
+        ("page=php://filter/convert.base64-encode/resource=index.php", "path-traversal-absolute"),
+        ("path=C:\\windows\\system32\\drivers\\etc\\hosts", "path-traversal-absolute"),
+        ("f=%2Fvar%2Flog%2Fauth.log", "path-traversal-absolute"),
     ],
 )
 def test_attacks_are_matched(payload, rule_id):
@@ -47,6 +54,12 @@ def test_attacks_are_matched(payload, rule_id):
         "email=a@b.com&password=hunter2",
         "/assets/i18n/en.json",
         "q=O'Brien",
+        "/assets/public/images/products/etcetera.jpg",
+        "q=process self help",
+        "q=windows 11 manual",
+        "q=profile and file transfer",
+        "redirect=https://example.com/home",
+        "q=log in",
     ],
 )
 def test_normal_traffic_is_not_matched(benign):

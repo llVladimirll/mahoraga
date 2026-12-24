@@ -34,6 +34,12 @@ RULES: tuple[Rule, ...] = (
     _rule("xss-javascript-uri", r"javascript\s*:"),
     _rule("path-traversal", r"\.\.[/\\]"),
     _rule("cmd-injection", r"[;|&`]\s*(cat|ls|id|whoami|wget|curl|nc|bash|sh)\b|\$\("),
+    _rule(
+        "path-traversal-absolute",
+        r"(?:^|[^\w])(?:/etc/(?:passwd|shadow|group|sudoers)|/proc/(?:self|\d+)\b|/root/\.ssh"
+        r"|/var/log/|/windows/(?:win\.ini|system32)|boot\.ini)"
+        r"|\b(?:file|php|phar|expect|gopher)://|\b[a-z]:[\\/]+windows",
+    ),
 )
 
 
