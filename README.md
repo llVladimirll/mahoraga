@@ -62,6 +62,31 @@ Model files are Python pickles: anyone who can write to `data/models` can run
 code in the Gate. Keep that folder private and never load models from untrusted
 sources.
 
+### Evaluation
+
+`python -m scripts.evaluate_gate --sweep` runs the whole Gate in-process (your trained
+models, a stand-in upstream) and measures it on hand-written payloads that are
+independent of the training templates, on replayed real traffic, and on harmless
+but unusual input. Result of one run (BRAIN_MODE has no effect on these counts):
+
+| Test | Requests | Fixed rules | Brain adds | Missed / false positives |
+|---|---|---|---|---|
+| Known families (SQLi, XSS, traversal, command injection) | 130 | 66% | +31% | 3% missed |
+| Unseen families (SSTI, Log4Shell, NoSQL, SSRF, LDAP, CRLF, XXE, deserialisation, eval) | 42 | 10% | +38% | **52% missed** |
+| Real traffic replayed from the Gate log | 190 | 0 | 0 | 0 false positives* |
+| Harmless but unusual input (URLs, code, maths, markdown, accents) | 72 | 0 | 1 | 1% false positives |
+
+\* the log also held two of my own test attacks, which were correctly flagged.
+
+What this means:
+- Known attack families are well covered; the models mostly add evasions the fixed rules miss.
+- Families the models never saw are mostly **not** caught (SSTI, NoSQL, LDAP and deserialisation almost
+  never). That is the gap the decoy and the Wheel (learning from what slips through) are for.
+- Lowering the block threshold catches more unseen attacks but flags more harmless input, so the
+  threshold is a trade-off, not a free setting (the sweep prints it).
+- The corpora are small and hand-written, the traffic is one lab app, and the training data is
+  synthetic. Real-world numbers will be worse.
+
 ## Exit Guard
 
 Every response is scanned before it leaves the Gate. A response is replaced by a

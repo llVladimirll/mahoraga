@@ -274,9 +274,52 @@ def _benign_path(rng: random.Random, fake: Faker) -> str:
     return make()
 
 
+# Normal people type odd things: links, file paths, code, maths, markdown. These are written as
+# templates (not copied from the evaluation set) so the evaluation stays independent.
+CODE_SNIPPETS = (
+    "for (i = 0; i < {n}; i++) {{ total += i; }}", "if (x > {n} && y < {n}) return true;",
+    "print('hello {w}')", "const {w} = items.map(i => i * {n});", "def {w}(a, b): return a | b",
+    "the SQL word {kw} is used to {w} rows", "what does {kw} mean in a database?",
+    "echo 'done' && exit {n}", "cat notes.txt is a unix command",
+)
+SQL_WORDS = ("SELECT", "UPDATE", "DELETE", "INSERT", "UNION", "DROP", "WHERE", "ORDER BY")
+
+
+def _odd_text(rng: random.Random, fake: Faker) -> str:
+    kind = rng.choice(("url", "posix_path", "win_path", "code", "math", "markdown", "json", "base64",
+                       "price", "unicode", "phone", "tags", "datetime"))
+    n = rng.randint(2, 99)
+    if kind == "url":
+        return fake.uri() + (f"?ref={fake.word()}&page={n}" if rng.random() < 0.6 else "")
+    if kind == "posix_path":
+        return fake.file_path(depth=rng.randint(1, 3))
+    if kind == "win_path":
+        return f"C:\\Users\\{fake.user_name()}\\Documents\\{fake.file_name()}"
+    if kind == "code":
+        return rng.choice(CODE_SNIPPETS).format(n=n, w=fake.word(), kw=rng.choice(SQL_WORDS))
+    if kind == "math":
+        return rng.choice((f"{n}^2 + {n}^2 = {n}^2", f"{n}% of {n * 7} = {n * 7 * n / 100:g}", f"({n} + {n}) * {n} - 1 = {(n + n) * n - 1}"))
+    if kind == "markdown":
+        return rng.choice((f"# {fake.word().title()}\n* {fake.word()}\n* {fake.word()}", f"#{n} {fake.word()}", f"**{fake.word()}** and _{fake.word()}_"))
+    if kind == "json":
+        return json.dumps({fake.word(): [n, n + 1], "ok": rng.random() < 0.5})
+    if kind == "base64":
+        import base64
+        return base64.b64encode(bytes(rng.randrange(256) for _ in range(rng.randint(6, 30)))).decode()
+    if kind == "price":
+        return f"Total ${n}.50 incl. tax, save {n}%"
+    if kind == "unicode":
+        return fake.sentence() + " \u2713 \u00a9 \u20ac"
+    if kind == "phone":
+        return fake.phone_number()
+    if kind == "tags":
+        return ", ".join(fake.words(rng.randint(2, 4)))
+    return fake.date_time_this_decade().isoformat() + "Z"
+
+
 def _benign_text(rng: random.Random, fake: Faker) -> str:
-    kind = rng.choices(("hard", "words", "name", "address", "email", "sentence", "empty"),
-                       weights=(25, 22, 8, 8, 8, 17, 12))[0]
+    kind = rng.choices(("hard", "words", "name", "address", "email", "sentence", "empty", "odd"),
+                       weights=(20, 18, 7, 7, 7, 14, 10, 17))[0]
     return {
         "hard": lambda: rng.choice(HARD_NEGATIVES),
         "words": lambda: " ".join(fake.words(rng.randint(1, 3))),
@@ -285,10 +328,11 @@ def _benign_text(rng: random.Random, fake: Faker) -> str:
         "email": fake.email,
         "sentence": fake.sentence,
         "empty": lambda: "",
+        "odd": lambda: _odd_text(rng, fake),
     }[kind]()
 
 
-LOCALES = ("en_US", "de_DE", "fr_FR", "es_ES")  # accented text is normal traffic
+LOCALES = ("en_US", "de_DE", "fr_FR", "es_ES", "ja_JP", "ru_RU", "zh_CN")  # accents and non-Latin text are normal traffic
 
 
 def make_benign(rng: random.Random, fakes: list[Faker], split: str) -> Sample:
