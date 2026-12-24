@@ -93,42 +93,76 @@ How to read this:
 
 ## Decoy
 
-The decoy is a stand-in for the protected app that answers with **fake data**. It is one
-generic program; what it pretends to be is described by a YAML **profile**, so protecting a
-different app means writing a profile, not code. `decoy/profiles/juice-shop.yml` is a full
-example.
+The decoy answers with **fake data** instead of the real app's. It is one generic program; what
+it pretends to be is described by a YAML **definition**, so protecting a different app means
+writing a definition, not code. `decoy/definitions/juice-shop.yaml` is a complete example.
 
 ```yaml
-collections:                 # tables of fake rows, generated at start-up
-  users:
-    count: 8
-    fields: {id: sequence, email: email, role: {kind: choice, values: [customer, admin]}}
-routes:                      # first match wins
-  - path: /api/Users
-    json: {status: success, data: {$collection: users}}
-  - path: /api/Users/{id}
-    json: {data: {$row: users}}
-  - path: /login
+app: my-app
+fallback: 404                     # mimic | 404 (see below)
+honeytokens: { track: true }
+traps: [ /admin/export-{hex} ]    # paths no real app has; {hex} is random per install
+endpoints:
+  - path: /api/items
+    response:
+      type: list
+      count: [10, 30]             # a number, or [min, max]
+      item:
+        id: int
+        name: { type: product_name }
+        price: { type: float, range: [1, 99] }
+  - path: /api/login
     method: POST
-    json: {token: {$fake: token}}      # the decoy accepts any login
-fallback: {status: 404, html: "<h1>Not Found</h1>"}
+    response:
+      type: object
+      fields:
+        token: { type: honeytoken }
+        email: { type: email }
 ```
 
-Directives inside a response: `$fake` (a fresh fake value), `$collection` (rows, optional
-`limit`), `$row` (the row whose `id` is in the path) and `$param` (a path parameter).
-Fake kinds are a fixed list (names, emails, prices, tokens, ...); emails use reserved
-`example.*` domains, so the decoy never holds an address of a real person. A profile is
-validated when the decoy starts, and a mistake is reported with its position.
+- **Types:** `int`, `float`, `string`, `sentence`, `word`, `name`, `product_name`, `email`,
+  `bool`, `uuid`, `datetime` (and `first_name`, `city`, `url`, ... see `decoy/fakedata.py`).
+  Hints: `range: [min, max]` for numbers, `locale: ja_JP` for names and text. Objects and lists
+  nest. Fixed text is `{type: const, value: ...}`; a bare word is always a type name, so a typo
+  is an error and not text that leaks into responses.
+- **Shared tables** (`collections`, with `type: collection` / `type: row`) keep data consistent
+  between endpoints: a product has the same id and name in the list and on its detail page.
+- **Consistent per client:** data is seeded from (install key, session, path), so one client
+  sees the same fake data every time and two clients see different data.
+- **Fallback:** `404` (default) answers unknown paths like the real app. `mimic` answers with a
+  generic success only under prefixes the definition already uses (`/rest`, `/api`) and 404s the
+  rest, so a scanner does not find that every path exists. Inferring the shape of a real answer
+  from traffic is future work and is not built.
+- **Mistakes are caught at start-up** with a message that names the endpoint and field.
+
+**Traps and honeytokens** use a random per-install key (`data/decoy/install.key`, created by
+the Gate on first start, mode 0600, never committed). Trap paths are the definition's templates
+with `{hex}` filled from that key, so no two installs share trap names. The decoy plants a trap
+link as bait (e.g. in `robots.txt`). The **Gate checks every request** for a trap path or one of
+our honeytokens, not only requests sent to the decoy:
+
+| Seen in traffic | Logged as | Meaning |
+|---|---|---|
+| a trap path | `decoy:trap` / `trap-hit` / `attacker-confirmed` | nobody asks for a path no app has, except an attacker or scanner |
+| a honeytoken | `decoy:honeytoken` / `honeytoken-used` / `theft-confirmed` | the token could only have come from a decoy answer |
+
+Both count as a strike toward a ban, and the request is still handled by the other checks. A
+honeytoken is a signed, JWT-shaped token: the Gate recognises one with the install key and
+stores nothing. The Authorization and Cookie headers are only compared against it, never
+logged.
 
 Safety by construction:
-- The decoy never reads a request's query string or body, so nothing an attacker sends can be
-  echoed back.
-- It runs on a compose network with no route to the real app, Redis or the internet, as a
-  non-root user with a read-only filesystem and no capabilities.
-- Its answers still leave through Exit Guard. Keep fake tables below Exit Guard's limits
-  (150 rows, 15 distinct emails per response) or the decoy's own answers will be blocked.
-- Data is random per start (set `DECOY_SEED` to pin it). There are no card numbers or password
-  hashes, on purpose.
+- A decoy implements `DecoyBackend.handle(request)` and is given only a **method, a path and a
+  session id**: never the query string, headers, cookies or body. It cannot echo or store what a
+  client sent, and a real user who was flagged by mistake leaks nothing to it. A tarpit or a full
+  mirror could implement the same interface later.
+- It runs in its own container on a network with no route to the real app, Redis or the
+  internet, as a non-root user with a read-only filesystem and no capabilities. It mounts only
+  its definition and the install key, both read-only. (It can reach the Gate, which is how the
+  Gate calls it.)
+- Its answers still leave through Exit Guard, so keep fake tables below Exit Guard's limits
+  (150 rows, 15 distinct emails per response). There are no card numbers or password hashes,
+  and emails use the reserved `example.*` domains.
 
 The decoy is **optional**. It only starts when you ask for it (`docker compose --profile decoy up`
 or `COMPOSE_PROFILES=decoy` in `.env`), and the Gate does not depend on it. `DECOY_MODE` sets what
@@ -140,8 +174,10 @@ the Gate does with unusual requests:
 | `shadow` | same, and the log also says where it would have gone |
 | `on` | sent to the decoy |
 
-Status: the decoy service exists and is tested, and `off` is fully working. Routing to the decoy
-(`shadow` and `on`) and saving what it sees as training samples come next.
+Status: the decoy, trap/honeytoken watching and the definition format are built and tested.
+Routing requests to the decoy (`shadow` and `on`) and saving what it sees as training samples
+come next. On a Linux VM run `mkdir -p data/decoy && chown 10001 data data/decoy` once, like the
+`data` folder, so the Gate can write the key.
 
 ## Exit Guard
 

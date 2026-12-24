@@ -39,6 +39,10 @@ class Settings:
     decoy_mode: str = "off"
     decoy_url: str = "http://decoy:8081"
     decoy_sticky_seconds: int = 600
+    # Where the per-install key lives and which decoy definition lists the trap paths.
+    # None disables trap and honeytoken watching (tests, or no decoy files at all).
+    decoy_key_file: str | None = None
+    decoy_definition: str | None = None
 
     def __post_init__(self) -> None:
         if self.decoy_mode not in DECOY_MODES:
@@ -68,4 +72,6 @@ class Settings:
             decoy_mode=os.environ.get("DECOY_MODE", "off").strip().lower(),
             decoy_url=os.environ.get("DECOY_URL", "http://decoy:8081").rstrip("/"),
             decoy_sticky_seconds=int(os.environ.get("DECOY_STICKY_SECONDS", "600")),
+            decoy_key_file=os.environ.get("DECOY_KEY_FILE", "data/decoy/install.key") or None,
+            decoy_definition=os.environ.get("DECOY_DEFINITION", "decoy/definitions/juice-shop.yaml") or None,
         )

@@ -1,0 +1,113 @@
+# Decoy definition for OWASP Juice Shop. Copy and edit it to describe another app.
+# Everything served from this file is fake: values come from Faker, emails use reserved
+# example domains, and the data differs per install. Syntax: decoy/schema.py.
+app: juice-shop
+
+# mimic: unknown paths under prefixes this file uses (/rest, /api) get a generic success
+#        reply; anything else is a 404.
+# 404:   unknown paths get a 404, like the real app.
+fallback: 404
+
+headers:
+  X-Powered-By: Express
+  Access-Control-Allow-Origin: "*"
+
+honeytokens:
+  track: true     # `honeytoken` fields become signed tokens the Gate can recognise later
+
+# Paths the real app does not have. {hex} becomes 8 random hex digits derived from this
+# install's secret key, so no install shares trap names and none are committed.
+traps:
+  - /rest/admin/export-{hex}
+  - /ftp/backup-{hex}.sql.bak
+
+# Tables shared between endpoints, so a product has the same id and name in the list and on
+# its detail page. Optional: endpoints can also generate their data inline.
+collections:
+  products:
+    count: 12
+    fields:
+      id: sequence
+      name: product_name
+      description: sentence
+      price: { type: float, range: [0.99, 49.99] }
+      image: image
+      createdAt: datetime
+  users:
+    count: 8                       # keep below Exit Guard's email limit (15 per response)
+    fields:
+      id: sequence
+      username: user_name
+      email: email
+      role: { type: choice, values: [customer, customer, customer, accounting] }
+      isActive: true            # numbers and booleans are constants
+      createdAt: datetime
+  feedbacks:
+    count: 6
+    fields:
+      id: sequence
+      UserId: { type: int, range: [1, 8] }
+      comment: sentence
+      rating: { type: int, range: [1, 5] }
+
+endpoints:
+  - path: /
+    response:
+      type: html
+      body: "<!DOCTYPE html><html><head><title>OWASP Juice Shop</title></head><body><app-root></app-root></body></html>"
+
+  # robots.txt is where scanners look first: it advertises a trap.
+  - path: /robots.txt
+    response:
+      type: text
+      body: "User-agent: *\nDisallow: {trap:0}\n"
+
+  - path: /rest/products
+    response:
+      type: list
+      count: [10, 30]
+      item:
+        id: int
+        name: { type: product_name }
+        price: { type: float, range: [0.99, 49.99] }
+        description: { type: sentence }
+
+  - path: /rest/products/search
+    response: { status: { type: const, value: success }, data: { type: collection, name: products } }
+
+  - path: /api/Products
+    response: { status: { type: const, value: success }, data: { type: collection, name: products } }
+
+  - path: /api/Products/{id}
+    response: { status: { type: const, value: success }, data: { type: row, collection: products } }
+
+  - path: /api/Users
+    response: { status: { type: const, value: success }, data: { type: collection, name: users } }
+
+  - path: /api/Feedbacks
+    response: { status: { type: const, value: success }, data: { type: collection, name: feedbacks } }
+
+  # The decoy accepts any login. The token it hands out is tracked: if it ever comes back in
+  # a request, the client took it from the decoy.
+  - path: /rest/user/login
+    method: POST
+    response:
+      authentication:
+        token: { type: honeytoken }
+        bid: { type: int, range: [1, 50] }
+        umail: { type: email }
+
+  - path: /rest/user/whoami
+    response:
+      user:
+        id: { type: int, range: [1, 8] }
+        email: { type: email }
+        lastLoginIp: { type: ipv4 }
+        profileImage: { type: const, value: /assets/public/images/uploads/default.svg }
+
+  - path: /rest/basket/{id}
+    response:
+      status: { type: const, value: success }
+      data:
+        id: { type: param, name: id }
+        Products: { type: collection, name: products, limit: 3 }

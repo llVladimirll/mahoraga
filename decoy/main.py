@@ -1,8 +1,8 @@
-"""Decoy: a stand-in app that answers with fake data (Phase 5).
+"""Decoy service: serves fake responses over HTTP to the Gate (Phase 5).
 
-Started with ``uvicorn decoy.main:create_app --factory``. It reads no request bodies,
-holds no real data and has no way to reach the real app: the compose file puts it on a
-network that only the Gate shares.
+Started with ``uvicorn decoy.main:create_app --factory``. It sees only a method, a path and
+a session id (set by the Gate in ``X-Mahoraga-Session``), never a query string or body. The
+compose file puts it on a network with no route to the real app, Redis or the internet.
 """
 
 import logging
@@ -11,32 +11,33 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request, Response
 
-from decoy.engine import Engine
-from decoy.profile import Profile, load_profile
+from decoy.backend import DecoyBackend, DecoyRequest
+from decoy.faker_backend import FakerDecoy
+from decoy.install import read_key
 
-DEFAULT_PROFILE = Path(__file__).parent / "profiles" / "juice-shop.yml"
+DEFAULT_DEFINITION = Path(__file__).parent / "definitions" / "juice-shop.yaml"
+DEFAULT_KEY_FILE = "/app/secrets/install.key"
+SESSION_HEADER = "x-mahoraga-session"
 ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"]
-log = logging.getLogger("decoy")
 
 
-def create_app(profile: Profile | None = None, seed: int | None = None) -> FastAPI:
-    """Build the decoy. Settings come from ``DECOY_PROFILE`` and ``DECOY_SEED`` when not given."""
-    if profile is None:
-        profile = load_profile(Path(os.environ.get("DECOY_PROFILE", DEFAULT_PROFILE)))
-    if seed is None and os.environ.get("DECOY_SEED"):
-        seed = int(os.environ["DECOY_SEED"])
-    engine = Engine(profile, seed)
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s decoy: %(message)s")
-    log.info("decoy ready (profile=%s, collections=%d, routes=%d)",
-             profile.name, len(profile.collections), len(profile.routes))
+def create_app(backend: DecoyBackend | None = None) -> FastAPI:
+    """Build the decoy service. Settings come from the environment unless a backend is given."""
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    if backend is None:
+        definition = Path(os.environ.get("DECOY_DEFINITION", DEFAULT_DEFINITION))
+        key = read_key(Path(os.environ.get("DECOY_KEY_FILE", DEFAULT_KEY_FILE)),
+                       wait_seconds=float(os.environ.get("DECOY_KEY_WAIT_SECONDS", "60")))
+        backend = FakerDecoy.load(definition, key)
+    decoy = backend
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.api_route("/{path:path}", methods=ALL_METHODS)
     async def answer(request: Request, path: str) -> Response:
-        # Only method and path are used: the query string and body are never read.
-        result = engine.answer(request.method, request.url.path)
-        log.info("%s %s -> %d", request.method, request.url.path[:200], result.status)
+        # Only method, path and session are passed on: the query string and body are never read.
+        result = decoy.handle(DecoyRequest(request.method, request.url.path,
+                                           request.headers.get(SESSION_HEADER, "")[:64]))
         return Response(result.body, result.status, result.headers, result.media_type)
 
     return app

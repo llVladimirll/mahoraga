@@ -1,14 +1,17 @@
 """Gate: reverse proxy in front of the protected app (Phase 1: forward + log)."""
 
+import logging
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, Request, Response
 from redis.asyncio import Redis
 
-from gate.access_log import log_request, setup_logging
 from brain.brain import Brain
+from decoy.watch import DecoyWatch
+from gate.access_log import log_request, setup_logging
 from gate.config import Settings
 from gate.firewall import Decision, Firewall
 from gate.proxy import forward
@@ -26,13 +29,26 @@ def blocked_response(decision: Decision) -> Response:
     return Response(text, status_code=decision.status, headers=headers)
 
 
+def load_watch(settings: Settings) -> DecoyWatch | None:
+    """Trap and honeytoken watching, or None if it is off or cannot start (the Gate must still run)."""
+    if not settings.decoy_key_file:
+        return None
+    try:
+        definition = Path(settings.decoy_definition) if settings.decoy_definition else None
+        return DecoyWatch.load(definition, Path(settings.decoy_key_file))
+    except Exception:  # a decoy problem must never stop the firewall
+        logging.getLogger("gate").exception("trap and honeytoken watching is off")
+        return None
+
+
 def create_app(
     settings: Settings | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     redis: Redis | None = None,
     brain: Brain | None = None,
+    watch: DecoyWatch | None = None,
 ) -> FastAPI:
-    """Build the Gate app. ``transport``, ``redis`` and ``brain`` let tests replace I/O."""
+    """Build the Gate app. ``transport``, ``redis``, ``brain`` and ``watch`` let tests replace I/O."""
     settings = settings or Settings.from_env()
 
     @asynccontextmanager
@@ -49,7 +65,8 @@ def create_app(
             settings.model_dir, settings.brain_block_threshold, settings.brain_anomaly_threshold
         )
         app.state.firewall = Firewall(
-            settings, FastStore(redis_client), AttackLog(settings.sqlite_path), models
+            settings, FastStore(redis_client), AttackLog(settings.sqlite_path), models,
+            watch or load_watch(settings),
         )
         yield
         await app.state.client.aclose()
@@ -75,6 +92,7 @@ def create_app(
             path=request.url.path,
             query=request.url.query,
             body=body,
+            credentials=request.headers.get("authorization", "") + " " + request.headers.get("cookie", ""),
         )
         try:
             if decision:

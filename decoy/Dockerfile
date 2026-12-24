@@ -9,7 +9,8 @@ RUN pip install --no-cache-dir -r decoy/requirements.txt
 
 COPY decoy/ decoy/
 
-RUN useradd --no-create-home --uid 10002 decoy
+# Same uid as the Gate: the install key it reads is created by the Gate with mode 0600.
+RUN useradd --no-create-home --uid 10001 decoy
 USER decoy
 
 EXPOSE 8081

@@ -10,8 +10,12 @@ services:
     ports:
       # Bound to localhost only: the lab must not be exposed to the network.
       - "127.0.0.1:${GATE_PORT:-8080}:8080"
+    environment:
+      # Read-only: the decoy definition lists the trap paths the Gate watches for.
+      DECOY_DEFINITION: /app/definitions/juice-shop.yaml
     volumes:
       - ./data:/app/data
+      - ./decoy/definitions:/app/definitions:ro
     networks:
       - default      # the real app and Redis
       - decoy-net    # the decoy
@@ -27,7 +31,7 @@ services:
   redis:
     image: redis:7-alpine
 
-  # Honeypot: answers with fake data described by a YAML profile (decoy/profiles/).
+  # Honeypot: answers with fake data described by a YAML definition (decoy/definitions/).
   # It sits on a network with no route to the real app, Redis or the internet, and
   # nothing in it is writable: if it were ever compromised, there is nothing to steal.
   # Optional: not started unless you ask (`docker compose --profile decoy up`, or
@@ -39,8 +43,14 @@ services:
       context: .
       dockerfile: decoy/Dockerfile
     environment:
-      DECOY_PROFILE: ${DECOY_PROFILE:-/app/decoy/profiles/juice-shop.yml}
-      DECOY_SEED: ${DECOY_SEED:-}
+      DECOY_DEFINITION: /app/definitions/${DECOY_DEFINITION_FILE:-juice-shop.yaml}
+      DECOY_KEY_FILE: /app/secrets/install.key
+    volumes:
+      # Only these two, both read-only: the definition, and the install key (nothing else in data/).
+      - ./decoy/definitions:/app/definitions:ro
+      - ./data/decoy:/app/secrets:ro
+    depends_on:
+      - gate         # the Gate creates the install key on first start
     networks:
       - decoy-net
     read_only: true

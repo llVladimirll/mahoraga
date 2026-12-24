@@ -71,3 +71,15 @@ def test_compose_keeps_the_decoy_off_every_network_but_its_own():
     assert services["decoy"]["networks"] == ["decoy-net"]
     assert "decoy-net" in services["gate"]["networks"] and "default" in services["gate"]["networks"]
     assert "ports" not in services["decoy"]
+
+
+def test_the_decoy_mounts_only_its_definition_and_the_key_both_read_only():
+    mounts = compose()["decoy"]["volumes"]
+    assert sorted(mounts) == ["./data/decoy:/app/secrets:ro", "./decoy/definitions:/app/definitions:ro"]
+
+
+def test_the_decoy_is_locked_down():
+    decoy = compose()["decoy"]
+    assert decoy["read_only"] is True and decoy["cap_drop"] == ["ALL"]
+    assert "no-new-privileges:true" in decoy["security_opt"]
+    assert decoy["depends_on"] == ["gate"]  # the Gate creates the install key

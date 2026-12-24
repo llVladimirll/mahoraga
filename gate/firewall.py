@@ -9,6 +9,7 @@ from redis.exceptions import RedisError
 from brain.brain import Brain
 from brain.eyes import body_parts
 from brain.rules import match_request
+from decoy.watch import DecoyWatch
 from exit_guard.guard import ExitGuard, GuardLimits
 from gate.config import Settings
 from memory.attack_log import AttackLog
@@ -30,12 +31,18 @@ class Firewall:
     """Decides whether a request may be forwarded. Returns None to allow."""
 
     def __init__(
-        self, settings: Settings, store: FastStore, attack_log: AttackLog, brain: Brain | None = None
+        self,
+        settings: Settings,
+        store: FastStore,
+        attack_log: AttackLog,
+        brain: Brain | None = None,
+        watch: DecoyWatch | None = None,
     ) -> None:
         self._s = settings
         self._store = store
         self._attacks = attack_log
         self._brain = brain or Brain()
+        self._watch = watch
         self._exit_guard = ExitGuard(
             GuardLimits(
                 max_bytes=settings.exit_guard_max_bytes,
@@ -64,12 +71,17 @@ class Firewall:
         return Decision(502, rule)
 
     async def inspect(
-        self, *, client_ip: str, method: str, path: str, query: str, body: bytes
+        self, *, client_ip: str, method: str, path: str, query: str, body: bytes, credentials: str = ""
     ) -> Decision | None:
-        """Return a Decision to stop the request, or None to let it through."""
+        """Return a Decision to stop the request, or None to let it through.
+
+        ``credentials`` is the text of the Authorization and Cookie headers. It is only
+        compared against honeytokens, never logged or stored.
+        """
         early = await self._check_ban_and_rate(client_ip, method, path, query)
         if early:
             return early
+        await self._check_decoy_signals(client_ip, method, path, query, body, credentials)
 
         text = body.decode("utf-8", errors="ignore")
         rule = match_request(path, query, body_parts(text))
@@ -95,6 +107,26 @@ class Firewall:
             await self._record(client_ip, method, path, query, "rate-limit", "throttled")
             return Decision(429, "rate-limit", retry_after=self._s.rate_limit_window)
         return None
+
+    async def _check_decoy_signals(
+        self, client_ip: str, method: str, path: str, query: str, body: bytes, credentials: str
+    ) -> None:
+        """Log (and count as a strike) a request for a trap path or one using a honeytoken.
+
+        Neither is a mistake a real user makes: trap paths exist in no real app, and a
+        honeytoken can only have come from a decoy answer. The request is not stopped here;
+        the other checks still run.
+        """
+        if self._watch is None:
+            return
+        if self._watch.is_trap(path):
+            await self._record(client_ip, method, path, query, "decoy:trap", "trap-hit", verdict="attacker-confirmed")
+            await self._add_strike(client_ip)
+        text = body.decode("utf-8", errors="ignore")
+        if self._watch.stolen_tokens(credentials, path, query, text):
+            await self._record(client_ip, method, path, query, "decoy:honeytoken", "honeytoken-used",
+                               verdict="theft-confirmed")
+            await self._add_strike(client_ip)
 
     async def _add_strike(self, client_ip: str) -> None:
         """Count a blocked request against ``client_ip`` and ban repeat offenders."""
