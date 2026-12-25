@@ -105,6 +105,40 @@ Model files are Python pickles: anyone who can write to `data/models` can run
 code in the Gate. Keep that folder private and never load models from untrusted
 sources.
 
+### Per-field profiles (built, not yet used by the Gate)
+
+A pattern model asks whether text resembles attack text. That has no good answer for `password reset help` or an
+administrator's password, because attack text and unusual normal text overlap. A profile asks something else:
+is this the kind of value this parameter takes? A login `email` is an address, a `password` is an opaque secret,
+a product id is a number, and a search box takes plain words with ordinary punctuation.
+
+```
+python -m scripts.journeys --target http://127.0.0.1:3999 --visitors 200   # record scripted shoppers (your own lab only)
+python -m brain.profile build                                              # learn the profile -> data/models/profile.json
+python -m brain.profile show                                               # one line per endpoint field
+```
+
+- **What the journeys are.** Scripted visitors who browse, search, register, log in, fill a basket, write reviews and
+  leave feedback. Only requests the app accepted are kept. They are synthetic, so a profile built from them
+  describes Juice Shop as I scripted it, not the internet. Run them against the app directly (a throwaway
+  container on a local port), not through a Gate that is in enforce mode with the decoy on: a flagged request
+  would be answered with fake data and recorded as if the app had accepted it. The script refuses any target that
+  is not this machine.
+- **What a profile keeps.** Shapes and counts: each field's kind (number, email, secret, token, prose, ...),
+  its length range and which punctuation it has contained. It does not keep what anyone typed, except a short list
+  for a field that takes a handful of public, non-secret choices after at least 100 requests. Free-text fields
+  such as `q` or `comment` are never treated as a fixed choice, however few words they have seen.
+- **What it checks.** `Profile.check` lists how a request departs from its endpoint's profile: an unknown endpoint
+  or field, a value that is still encoded after parsing, a comment marker or line break, characters like
+  `< > { } [ ] | \ $ = ^` in a text field that has never held them, or a value of the wrong kind. A secret field
+  accepts anything a password can hold. A `$` before a digit is a price.
+- **What it cannot do alone.** A profile says whether a value is *shaped* like normal input, not whether it is
+  safe. On the development corpora (not the blind set), 66% of the odd-but-harmless inputs were normal-shaped,
+  against 10-18% of attacks (each payload tried in a search box and in a login email). But attacks written in ordinary punctuation, such as `; ls -la`, `/etc/passwd`,
+  `' OR ...` or a URL to an internal address, are normal-shaped. Fixed rules catch most of them today; a
+  profile must never overrule a pattern model without a second check, which is the next step. Until then the Gate
+  does not use profiles.
+
 ### Evaluation
 
 `python -m scripts.evaluate_gate --sweep` runs the whole Gate in-process (your trained
