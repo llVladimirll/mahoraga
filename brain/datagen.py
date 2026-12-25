@@ -18,16 +18,19 @@ import csv
 import json
 import random
 from collections.abc import Callable
+from datetime import datetime
 from dataclasses import astuple, dataclass, fields
 from pathlib import Path
 from urllib.parse import quote, quote_plus
 
 from faker import Faker
+from faker.utils.text import slugify
 
 COLUMNS = ("path", "query", "body", "label", "family", "template", "split")
 HOSTS = ("evil.example", "attacker.test", "203.0.113.7")  # reserved/documentation names
 TABLES = ("users", "Users", "accounts", "customers", "orders", "admin", "products")
 COLS = ("password", "email", "username", "token", "card_number", "secret", "id")
+_DATE_FROM, _DATE_TO = datetime(2016, 1, 1), datetime(2026, 1, 1)
 PARAMS = ("q", "search", "id", "name", "file", "page", "redirect", "url", "email", "query", "lang")
 
 
@@ -341,6 +344,19 @@ CODE_SNIPPETS = (
 SQL_WORDS = ("SELECT", "UPDATE", "DELETE", "INSERT", "UNION", "DROP", "WHERE", "ORDER BY")
 
 
+def _a_date(fake: Faker) -> datetime:
+    """A date in a fixed range. (Faker's ``*_this_decade`` is relative to the clock, so the same seed
+    would give different data from one run to the next.)"""
+    return fake.date_time_between(start_date=_DATE_FROM, end_date=_DATE_TO)
+
+
+def _email(fake: Faker) -> str:
+    """A normal-looking address on a reserved domain. (``fake.email()`` for some locales embeds a year
+    taken from the clock, which would make the same seed give different data on different days.)"""
+    local = slugify(fake.first_name()) or fake.lexify("????").lower()
+    return f"{local}{fake.random_int(1, 2025)}@{fake.random_element(('example.com', 'example.org', 'example.net'))}"
+
+
 def _odd_text(rng: random.Random, fake: Faker) -> str:
     kind = rng.choice(("url", "posix_path", "win_path", "code", "math", "markdown", "json", "base64",
                        "price", "unicode", "phone", "tags", "datetime"))
@@ -370,7 +386,7 @@ def _odd_text(rng: random.Random, fake: Faker) -> str:
         return fake.phone_number()
     if kind == "tags":
         return ", ".join(fake.words(rng.randint(2, 4)))
-    return fake.date_time_this_decade().isoformat() + "Z"
+    return _a_date(fake).isoformat() + "Z"
 
 
 def _benign_text(rng: random.Random, fake: Faker) -> str:
@@ -381,7 +397,7 @@ def _benign_text(rng: random.Random, fake: Faker) -> str:
         "words": lambda: " ".join(fake.words(rng.randint(1, 3))),
         "name": fake.name,
         "address": lambda: fake.street_address().replace("\n", " "),
-        "email": fake.email,
+        "email": lambda: _email(fake),
         "sentence": fake.sentence,
         "empty": lambda: "",
         "odd": lambda: _odd_text(rng, fake),
@@ -403,16 +419,16 @@ def make_benign(rng: random.Random, fakes: list[Faker], split: str) -> Sample:
     if kind == "page":
         query = rng.choice(("", "", "", f"page={rng.randint(1, 20)}", f"limit={rng.choice((10, 25, 50))}&sort=price",
                             f"lang={rng.choice(('en', 'de', 'fr'))}", f"t={rng.randint(10**12, 10**13)}",
-                            "d=" + quote(fake.date_time_this_decade().strftime("%a %b %d %Y"))))
+                            "d=" + quote(_a_date(fake).strftime("%a %b %d %Y"))))
         return Sample(_benign_path(rng, fake), query, "", 0, "benign", "page", split)
     if kind == "json_login":
-        body = json.dumps({"email": fake.email(), "password": fake.password(length=rng.randint(8, 20), special_chars=True)})
+        body = json.dumps({"email": _email(fake), "password": fake.password(length=rng.randint(8, 20), special_chars=True)})
         return Sample("/rest/user/login", "", body, 0, "benign", "json_login", split)
     if kind == "feedback":
         body = json.dumps({"comment": _benign_text(rng, fake), "rating": rng.randint(1, 5), "captcha": str(rng.randint(10, 99))})
         return Sample("/api/Feedbacks", "", body, 0, "benign", "feedback", split)
     if kind == "review":
-        body = json.dumps({"message": " ".join(fake.sentences(rng.randint(1, 3))), "author": fake.email()})
+        body = json.dumps({"message": " ".join(fake.sentences(rng.randint(1, 3))), "author": _email(fake)})
         return Sample(f"/rest/products/{rng.randint(1, 60)}/reviews", "", body, 0, "benign", "review", split)
     query = f"EIO=4&transport=polling&t={fake.pystr(min_chars=8, max_chars=8)}"
     if rng.random() < 0.6:  # the first handshake request has no session id yet

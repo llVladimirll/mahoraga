@@ -17,6 +17,32 @@ def test_same_seed_gives_same_data():
     assert first != datagen.generate(seed=2, scale=0.05)
 
 
+def test_generated_data_does_not_depend_on_the_clock(monkeypatch):
+    """Faker's *_this_decade helpers read the clock, which made the same seed give different timestamps."""
+    import faker.providers.date_time as faker_time
+
+    first = datagen.generate(seed=1, scale=0.05)
+    real = faker_time.datetime
+
+    class _Same(type):  # makes the stand-in look like the real class to isinstance() checks
+        def __instancecheck__(cls, obj):
+            return isinstance(obj, real)
+
+        def __getattr__(cls, name):
+            return getattr(real, name)
+
+    class Later(metaclass=_Same):
+        def __new__(cls, *args, **kwargs):
+            return real(*args, **kwargs)
+
+        @staticmethod
+        def now(tz=None):  # a different "now": anything relative to the clock changes with it
+            return real(2031, 5, 5, 5, 5, 5, 555555, tzinfo=tz)
+
+    monkeypatch.setattr(faker_time, "datetime", Later)
+    assert datagen.generate(seed=1, scale=0.05) == first
+
+
 def test_splits_and_labels(samples):
     assert {s.split for s in samples} == {"train", "test", "holdout"}
     for sample in samples:
