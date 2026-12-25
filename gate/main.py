@@ -10,13 +10,16 @@ from fastapi import FastAPI, Request, Response
 from redis.asyncio import Redis
 
 from brain.brain import Brain
+from decoy.backend import DecoyRequest
 from decoy.watch import DecoyWatch
 from gate.access_log import log_request, setup_logging
 from gate.config import Settings
+from gate.decoy_client import DecoyUnavailable, RemoteDecoy
 from gate.firewall import Decision, Firewall
-from gate.proxy import forward
+from gate.proxy import forward, inspection_target
 from memory.attack_log import AttackLog
 from memory.fast_store import FastStore
+from memory.samples import SampleStore
 
 HEALTH_PATH = "/_gate/health"
 
@@ -41,14 +44,32 @@ def load_watch(settings: Settings) -> DecoyWatch | None:
         return None
 
 
+async def answer_from_decoy(app: FastAPI, decision, request: Request, client_ip: str, path: str, query: str):
+    """Ask the decoy. Returns (response, decision): a response if it answered, else what to do instead.
+
+    The decoy is sent only the method, the path and an opaque session id. If it cannot answer,
+    the firewall falls back to what it would have done with the decoy off.
+    """
+    try:
+        reply = await app.state.decoy.handle(DecoyRequest(request.method, path, decision.session))
+    except DecoyUnavailable:
+        fallback = await app.state.firewall.decoy_failed(
+            decision, client_ip=client_ip, method=request.method,
+            path=path, query=query,
+        )
+        return None, fallback
+    return Response(reply.body, reply.status, reply.headers, reply.media_type), None
+
+
 def create_app(
     settings: Settings | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
     redis: Redis | None = None,
     brain: Brain | None = None,
     watch: DecoyWatch | None = None,
+    decoy: RemoteDecoy | None = None,
 ) -> FastAPI:
-    """Build the Gate app. ``transport``, ``redis``, ``brain`` and ``watch`` let tests replace I/O."""
+    """Build the Gate app. ``transport``, ``redis``, ``brain``, ``watch`` and ``decoy`` let tests replace I/O."""
     settings = settings or Settings.from_env()
 
     @asynccontextmanager
@@ -66,9 +87,14 @@ def create_app(
         )
         app.state.firewall = Firewall(
             settings, FastStore(redis_client), AttackLog(settings.sqlite_path), models,
-            watch or load_watch(settings),
+            watch or load_watch(settings), SampleStore(settings.sqlite_path),
+        )
+        app.state.decoy = decoy or (
+            RemoteDecoy(settings.decoy_url, settings.decoy_timeout) if settings.decoy_mode == "on" else None
         )
         yield
+        if app.state.decoy:
+            await app.state.decoy.aclose()
         await app.state.client.aclose()
         await redis_client.aclose()
 
@@ -86,24 +112,33 @@ def create_app(
         started = time.perf_counter()
         body = await request.body()
         client_ip = request.client.host if request.client else "unknown"
+        path, query = inspection_target(request)
         decision = await app.state.firewall.inspect(
             client_ip=client_ip,
             method=request.method,
-            path=request.url.path,
-            query=request.url.query,
+            path=path,
+            query=query,
             body=body,
             credentials=request.headers.get("authorization", "") + " " + request.headers.get("cookie", ""),
         )
+        route = "app"
         try:
-            if decision:
+            response = None
+            if decision and decision.decoy:
+                response, decision = await answer_from_decoy(app, decision, request, client_ip, path, query)
+            if response is not None:
+                route = "decoy"
+            elif decision:
                 response = blocked_response(decision)
+                route = "blocked"
             else:
                 response = await forward(app.state.client, request, body, client_ip)
+            if route != "blocked":  # the decoy's answers leave through Exit Guard like any other
                 leak = await app.state.firewall.inspect_response(
                     client_ip=client_ip,
                     method=request.method,
-                    path=request.url.path,
-                    query=request.url.query,
+                    path=path,
+                    query=query,
                     content_type=response.headers.get("content-type", ""),
                     body=response.body,
                 )
@@ -116,12 +151,13 @@ def create_app(
         log_request(
             client_ip=client_ip,
             method=request.method,
-            path=request.url.path,
-            query=request.url.query,
+            path=path,
+            query=query,
             status=response.status_code,
             latency_ms=(time.perf_counter() - started) * 1000,
             request_bytes=len(body),
             response_bytes=len(response.body),
+            route=route,
         )
         return response
 

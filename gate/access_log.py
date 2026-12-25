@@ -43,6 +43,7 @@ def log_request(
     latency_ms: float,
     request_bytes: int,
     response_bytes: int,
+    route: str = "app",
 ) -> None:
     """Emit one JSON log line describing a proxied request."""
     record = {
@@ -55,5 +56,6 @@ def log_request(
         "latency_ms": round(latency_ms, 2),
         "request_bytes": request_bytes,
         "response_bytes": response_bytes,
+        "route": route,  # app, decoy or blocked
     }
     logging.getLogger(LOGGER_NAME).info(json.dumps(record))

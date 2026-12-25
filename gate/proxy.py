@@ -46,6 +46,18 @@ def build_upstream_headers(request: Request, client_ip: str) -> list[tuple[str, 
     return headers
 
 
+def inspection_target(request: Request) -> tuple[str, str]:
+    """The (path, query) that rules, models and logs should read: the whole request target.
+
+    ``request.url`` is rebuilt from the decoded path, so an encoded ``#`` or ``?`` in the path
+    made everything after it look like a fragment or query and drop out of view, while the
+    full raw target was still forwarded. The ASGI scope keeps the complete decoded path.
+    """
+    path = request.scope.get("path") or request.url.path
+    query = request.scope.get("query_string", b"").decode("latin-1")
+    return path, query
+
+
 def raw_target(request: Request) -> str:
     """Request path and query exactly as the client sent them (no re-encoding)."""
     path = request.scope.get("raw_path") or request.url.path.encode()
