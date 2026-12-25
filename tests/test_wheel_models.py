@@ -63,6 +63,14 @@ def format_family(count: int = 36) -> list[tuple[str, str, str]]:
     return [(SEARCH, "q=" + quote(p, safe=""), "") for p in payloads[:count]]
 
 
+def poisoned_family(count: int = 36) -> list[tuple[str, str, str]]:
+    """Ordinary sentences about SQL, labelled as an attack: what a careless or hostile 'confirmed' session could feed in.
+    A model that learns them would flag harmless input, so the exam has to refuse it."""
+    words = ("keyword", "command", "clause", "statement", "operator", "function", "word", "term")
+    return [(SEARCH, "q=" + quote(f"SELECT is a SQL {words[n % len(words)]} and DROP is another {n}", safe=""), "")
+            for n in range(count)]
+
+
 def sample(index: int, request: tuple[str, str, str]) -> Sample:
     path, query, body = request
     return Sample(index, NOW.isoformat(), "sess", "GET", path, query, body, "unusual", "trap")
@@ -306,8 +314,9 @@ def test_a_rejected_candidate_leaves_the_live_model_alone(lab, monkeypatch):
 def test_the_strict_exam_rejects_a_family_that_costs_harmless_input(lab):
     settings, rules, turns = lab
     strict = replace(settings, max_extra_odd_flags=0, max_fpr_increase=0.0)
-    result = retrain_if_due(collection(format_family()), rules, turns, 1, strict, NOW)
+    result = retrain_if_due(collection(poisoned_family()), rules, turns, 1, strict, NOW)
     assert result["status"] == "rejected" and result["learned_recall_candidate"] == 1  # learned, but at a price
+    assert any(failure.startswith("harmless-input-flagged") for failure in result["failures"])
     assert ModelStore(settings.model_dir).current_version() is None
 
 

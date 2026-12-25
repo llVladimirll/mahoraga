@@ -147,7 +147,8 @@ ATTACKS: dict[str, dict[str, tuple[str, ...]]] = {
     "ssti": {
         "jinja": (
             "{{{n}*{n}}}", "{{config.items()}}", "{{''.__class__.__mro__[1].__subclasses__()}}",
-            "{{request.application.__globals__}}",
+            "{{request.application.__globals__}}", "{{config}}", "{{self}}", "{{ request }}", "{{settings.SECRET_KEY}}",
+            "{{lipsum.__globals__}}", "{{ cycler }}",
         ),
         "other": ("${{n}*{n}}", "<%= {n}*{n} %>", "#{{n}+{n}}", "*{T(java.lang.Runtime).getRuntime()}"),  # held out
     },
@@ -343,6 +344,30 @@ CODE_SNIPPETS = (
 )
 SQL_WORDS = ("SELECT", "UPDATE", "DELETE", "INSERT", "UNION", "DROP", "WHERE", "ORDER BY")
 
+# More ordinary text that borrows attack vocabulary. Built from parts, so the model learns "plain
+# words are plain words" and not a fixed list of phrases.
+ROLES = ("admin", "administrator", "moderator", "manager", "support", "root user", "operator", "owner", "the shop")
+ACTIONS = ("reset", "recover", "change", "select", "update", "delete", "insert", "drop", "order", "unlock", "export")
+THINGS = ("password", "username", "login", "account", "address", "order", "session", "profile", "invoice", "script", "table")
+PROSE = (
+    "{role} says {word} is fine", "how do I {action} my {thing}", "need a hand to {action} the {thing}",
+    "{thing} {action} instructions", "where can I {action} the {thing}", "{role} {thing} {action}",
+    "ask the {role} to {action} it", "can {role} {action} a {thing}", "my {thing} won't {action}",
+    "{action} or {action} the {thing}", "{thing} and {thing} {action}", "is {word} a {thing}?",
+)
+# Only the plain forms. `${w}`, `<%= w %>` and `#{w}` are left out on purpose: they are how unseen template-injection
+# syntaxes look, and teaching "these are normal" cost more attack detection than it saved in false positives.
+# Of normal logins, the share that use an admin-style address. "admin" also starts SQL-injection payloads, so
+# without plenty of normal examples the real administrator's login scores like an attack.
+ADMIN_LOGIN_SHARE = 0.4
+PLACEHOLDERS = ("{{{{{w}}}}}", "{{{{ {w} }}}}", "{{{w}}}", "[[{w}]]", "%{w}%", "%({w})s")
+CODE_LIKE = (
+    "while ({w} > {n} && ok) {{ {w}--; }}", "function {w}(x) {{ return x + {n}; }}", "if ({w} < {n} || {w} == 0) {{ stop(); }}",
+    "let {w} = {{ a: {n}, b: [1, 2] }};", "{w}.filter(x => x > {n}).length", "int {w} = {n} & 0xff;",
+    "{w} = {w} + {n}  # comment", "for k in range({n}): pass",
+)
+SHORT_QUERIES = ("a", "x", "7", "ok", "tv", "xl", "no", "3d", "hp", "q", "zz", "42", "pi", "a1")
+
 
 def _a_date(fake: Faker) -> datetime:
     """A date in a fixed range. (Faker's ``*_this_decade`` is relative to the clock, so the same seed
@@ -359,8 +384,30 @@ def _email(fake: Faker) -> str:
 
 def _odd_text(rng: random.Random, fake: Faker) -> str:
     kind = rng.choice(("url", "posix_path", "win_path", "code", "math", "markdown", "json", "base64",
-                       "price", "unicode", "phone", "tags", "datetime"))
+                       "price", "unicode", "phone", "tags", "datetime",
+                       "prose", "prose", "placeholder", "placeholder", "short", "comparison", "watch_url",
+                       "code_like", "json_pair", "json_pair"))
     n = rng.randint(2, 99)
+    if kind == "prose":
+        return rng.choice(PROSE).format(role=rng.choice(ROLES), action=rng.choice(ACTIONS), thing=rng.choice(THINGS),
+                                        word=rng.choice(("ok", "fine", "done", "yes", fake.word())))
+    if kind == "placeholder":
+        return rng.choice(PLACEHOLDERS).format(w=rng.choice(
+            ("name", "title", "first_name", "last_name", "total", "user", "price", "item", "email", "date", "count", "city", fake.word())))
+    if kind == "short":
+        return rng.choice(SHORT_QUERIES)
+    if kind == "comparison":
+        a, b, c = fake.word()[:3], fake.word()[:3], fake.word()[:3]
+        return rng.choice((f"{a}<{b} and {b}>{c}", f"{a} >= {n} && {b} <= {n + 5}", f"{n} < {a} < {n * 2}", f"{a} -> {b} => {c}"))
+    if kind == "watch_url":
+        return f"https://{fake.domain_name()}/watch?v={fake.pystr(min_chars=8, max_chars=11)}&t={n}"
+    if kind == "code_like":
+        return rng.choice(CODE_LIKE).format(n=n, w=fake.word(), kw=rng.choice(SQL_WORDS))
+    if kind == "json_pair":
+        values = (lambda: fake.word(), lambda: rng.randint(1, 99), lambda: rng.random() < 0.5, lambda: None,
+                  lambda: [rng.randint(1, 9) for _ in range(rng.randint(1, 3))])
+        pairs = {fake.word(): rng.choice(values)() for _ in range(rng.randint(1, 4))}
+        return json.dumps(pairs, separators=rng.choice(((",", ":"), (", ", ": "))))
     if kind == "url":
         return fake.uri() + (f"?ref={fake.word()}&page={n}" if rng.random() < 0.6 else "")
     if kind == "posix_path":
@@ -391,7 +438,7 @@ def _odd_text(rng: random.Random, fake: Faker) -> str:
 
 def _benign_text(rng: random.Random, fake: Faker) -> str:
     kind = rng.choices(("hard", "words", "name", "address", "email", "sentence", "empty", "odd"),
-                       weights=(20, 18, 7, 7, 7, 14, 10, 17))[0]
+                       weights=(18, 16, 7, 7, 7, 13, 8, 24))[0]
     return {
         "hard": lambda: rng.choice(HARD_NEGATIVES),
         "words": lambda: " ".join(fake.words(rng.randint(1, 3))),
@@ -422,7 +469,8 @@ def make_benign(rng: random.Random, fakes: list[Faker], split: str) -> Sample:
                             "d=" + quote(_a_date(fake).strftime("%a %b %d %Y"))))
         return Sample(_benign_path(rng, fake), query, "", 0, "benign", "page", split)
     if kind == "json_login":
-        body = json.dumps({"email": _email(fake), "password": fake.password(length=rng.randint(8, 20), special_chars=True)})
+        email = _email(fake) if rng.random() >= ADMIN_LOGIN_SHARE else f"{rng.choice(('admin', 'administrator', 'root', 'support', 'test'))}@{rng.choice(('example.com', fake.domain_name()))}"
+        body = json.dumps({"email": email, "password": fake.password(length=rng.randint(8, 20), special_chars=True)})
         return Sample("/rest/user/login", "", body, 0, "benign", "json_login", split)
     if kind == "feedback":
         body = json.dumps({"comment": _benign_text(rng, fake), "rating": rng.randint(1, 5), "captcha": str(rng.randint(10, 99))})
@@ -439,12 +487,12 @@ def make_benign(rng: random.Random, fakes: list[Faker], split: str) -> Sample:
 # --- assembling the dataset ---------------------------------------------------
 
 def generate(seed: int = 42, scale: float = 1.0) -> list[Sample]:
-    """Build all splits. ``scale`` shrinks or grows every split (1.0 = about 19k rows)."""
+    """Build all splits. ``scale`` shrinks or grows every split (1.0 = about 29k rows)."""
     train_templates = [(f, t) for f, ts in ATTACKS.items() for t in ts if (f, t) not in HOLDOUT_TEMPLATES]
     holdout_templates = sorted(HOLDOUT_TEMPLATES)
     plan = (  # split, benign count, attack count, templates, seed offset
-        ("train", 8000, 5000, train_templates, 0),
-        ("test", 2000, 1200, train_templates, 1),
+        ("train", 11000, 5000, train_templates, 0),
+        ("test", 9000, 1200, train_templates, 1),  # many normal rows: the block threshold is set by the top 0.5% of their scores
         ("holdout", 2000, 1200, holdout_templates, 2),
     )
     samples: list[Sample] = []

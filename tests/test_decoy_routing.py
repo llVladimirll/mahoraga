@@ -304,10 +304,10 @@ def test_samples_are_saved_scrubbed_and_without_the_client_address(settings):  #
 def test_an_injection_the_models_flag_is_kept_as_a_sample_even_in_a_password_box(settings):  # noqa: F811
     """Fixed rules never get here (they block), so the Brain has to be the judge of what is a payload."""
     with Rig(settings, mode="on", confident=1.0) as rig:
-        response = rig.client.post("/rest/user/login", json={"email": "a@b.c", "password": "1 OR 1=1"})
+        response = rig.client.post("/rest/user/login", json={"email": "a@b.c", "password": "1; DROP TABLE users"})
     assert fake_answer(response)
     body = rig.rows("samples", "body")[0][0]
-    assert "1 OR 1=1" in body and "a@b.c" not in body
+    assert "1; DROP TABLE users" in body and "a@b.c" not in body
 
 
 def test_an_ordinary_password_in_a_decoyed_request_is_redacted(settings):  # noqa: F811

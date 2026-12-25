@@ -113,21 +113,35 @@ templates, on replayed real traffic, and on harmless but unusual input. One run:
 
 | Test | Requests | Caught | Missed / false positives |
 |---|---|---|---|
-| Known families (SQLi, XSS, traversal, command injection) | 130 | 98% | 2 missed |
-| Added families (SSTI, Log4Shell, NoSQL, SSRF, LDAP, CRLF, deserialisation, code injection, XXE) | 82 | 100% | 0 missed |
-| **Unseen families** (prototype pollution, CSV injection, format string, XPath, JWT `none`, ...) | 52 | **62%** | 35% missed, 4% only flagged unusual |
-| Real traffic replayed from the Gate log | 216 | - | 1 false positive* |
-| Harmless but unusual input (URLs, code, maths, markdown, accents) | 71 | - | 4 flagged (6%) |
+| Known families (SQLi, XSS, traversal, command injection) | 130 | 98% | 3 missed |
+| Added families (SSTI, Log4Shell, NoSQL, SSRF, LDAP, CRLF, deserialisation, code injection, XXE) | 82 | 99% | 1 missed |
+| **Unseen families** (prototype pollution, CSV injection, format string, XPath, JWT `none`, ...) | 52 | **40%** | 52% missed, 8% only flagged unusual |
+| Harmless but unusual input (URLs, code, maths, markdown, accents) | 71 | - | 2 flagged (3%) |
+| Everyday and odd-but-harmless requests, plus normal logins (a second, separate corpus) | 79 | - | 3 flagged (4%) |
 
-\* two more flagged requests were my own test attacks, correctly flagged. The false positive is a
-harmless `?q={{name}}` that I typed while testing; the Brain scores it like a template injection.
+The three requests flagged in the last row are `SELECT is a SQL keyword`, `{"name":"apple","qty":2}` and `{{name}}`.
+The last one is a template placeholder, and a template-injection probe such as `{{config}}` looks exactly
+like it, so the Brain scores it as an attack. I left that ambiguity alone on purpose.
+
+**A false-positive fix, and what it cost.** An earlier version of this table had 62% for unseen families and
+flagged 10 of those 79 everyday requests, including a normal administrator login and plain words like
+`password reset help`. The generator now produces far more ordinary text that borrows attack vocabulary
+(sentences with `admin`, `select`, `drop`; placeholders; short queries; code and JSON in a search box;
+administrator-style logins), so the model was retrained. Neither test corpus above is in the training data
+(a test enforces that). At the same threshold the new model flags about half as many harmless requests
+(3 against 6 at 0.20) with about the same attack detection (46% against 48% of unseen families at 0.20), and the
+saved threshold moved from 0.13 to about 0.22. The price shows in two places: unseen families fall from 62% to
+40% (46% if you set `BRAIN_BLOCK_THRESHOLD=0.2`), and the pattern model now scores fewer scanner paths such as
+`/wp-login.php` as attacks (3 of 39 recon probes, down from 9). Plain paths with no query or body are not
+inspected by the anomaly detector, so those probes only ever had the pattern model, and fixed rules
+for sensitive paths are the proper answer to them.
 
 How to read this:
 - The "added families" row is high because I wrote rules and training data for those families
   after the first evaluation exposed them as gaps, then wrote fresh payloads to test them. It shows
   the rules work, not that the system generalises.
-- The **unseen families** row is the honest generalisation number: 62%, with the model
-  catching about half of what the rules never saw. It leaves out most of CSV injection, format
+- The **unseen families** row is the honest generalisation number: 40%, with the model
+  catching a little under half of what the rules never saw. It leaves out most of CSV injection, format
   strings, JWT `none` and XPath.
 - Catching more unseen attacks costs false positives on harmless input; the sweep prints the
   trade-off per threshold. Shadow mode exists to measure this on your own traffic first.
@@ -367,7 +381,7 @@ counted from the last attempt whether it succeeded or not), the Wheel also **ret
 version (and finally to the original models). Versions beyond `WHEEL_KEEP_VERSIONS` (5) are deleted,
 never the one in use.
 
-**What the exam shows in practice.** With the shipped model, a candidate that learned an unseen
+**What the exam shows in practice.** (Measured with the model from before the false-positive retrain; I have not repeated it.) With that model, a candidate that learned an unseen
 family (format-string payloads, 0% to 100% recall on held-out samples) was **rejected** when
 trained with each sample repeated 10 times: it also flagged 8 more harmless inputs such as
 `50% off` and `Tom & Jerry`, because punctuation-heavy text started to look suspicious. Repeating
@@ -514,14 +528,15 @@ to turn it off.
 
 **Detection**
 - **The Brain misses things.** On my own hand-written payloads it catches 98% of the known families
-  and 100% of the ones I later added rules and training data for, but only about 62% of families it has never seen (no rules, no training data).
+  and 100% of the ones I later added rules and training data for, but only about 40% of families it has never seen (no rules, no training data).
   Those numbers come from a small corpus I wrote after seeing the failures, so treat them as
   indicative, not as real-world performance. See [Evaluation](#evaluation).
 - **The training data is synthetic**, generated from templates, so the models learn my templates'
   style. Real traffic would score worse on recall and differently on false positives.
-- **Shadow mode is the default for a reason.** At the saved threshold about 6% of odd-but-harmless input
-  (JSON in a query, code snippets, `{{name}}`) is flagged. Raising the threshold removes that and loses
-  most of the unseen-family catches. The decoy exists so a false positive costs a user fake data,
+- **Shadow mode is the default for a reason.** At the saved threshold about 3% of odd-but-harmless input
+  (JSON in a query, `{{name}}`) is flagged, down from 6% before the retrain that taught the model more ordinary
+  text, and that retrain cost about a third of the unseen-family catches. Raising the threshold removes the rest
+  and loses more of them. The decoy exists so a false positive costs a user fake data,
   not a block, and it is not a cure: a misjudged person sees fake data for up to 10 minutes.
 - **Learned rules are crude.** They are literal fragments that several confirmed requests share, tested
   against a corpus of normal requests. A rule only generalises within its shape, and it is only as safe

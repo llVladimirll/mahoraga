@@ -86,3 +86,29 @@ def test_csv_round_trip(samples, tmp_path):
     path = tmp_path / "data.csv"
     datagen.write_csv(samples[:200], path)
     assert datagen.read_csv(path) == samples[:200]
+
+
+def test_training_data_never_contains_the_evaluation_inputs():
+    """The odd-but-harmless corpus in scripts/eval_corpus.py measures false positives, so it has to stay unseen.
+    If a generated normal request equalled one of its inputs, that number would measure memory, not judgement."""
+    import json
+    from urllib.parse import parse_qsl, unquote_plus
+
+    from scripts.eval_corpus import BENIGN_ODD
+
+    def norm(text: str) -> str:
+        return " ".join(unquote_plus(text).lower().split())
+
+    held_out = {norm(text) for text in BENIGN_ODD}
+    seen = set()
+    for sample in datagen.generate(seed=3, scale=0.5):
+        if sample.label == 1:
+            continue
+        seen.add(norm(sample.query))
+        seen.update(norm(value) for _, value in parse_qsl(sample.query))
+        for field in (sample.body,):
+            try:
+                seen.update(norm(str(v)) for v in json.loads(field).values())
+            except (ValueError, AttributeError):
+                seen.add(norm(field))
+    assert not (held_out & seen), sorted(held_out & seen)
