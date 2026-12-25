@@ -39,6 +39,8 @@ class AttackLog:
                     conn.execute(f"ALTER TABLE attacks ADD COLUMN {column} {kind}")
             # The Wheel joins attack rows to decoy samples by this opaque session id.
             conn.execute("CREATE INDEX IF NOT EXISTS idx_attacks_session ON attacks (session)")
+            # The dashboard's time-window statistics.
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_attacks_ts ON attacks (ts)")
             conn.commit()
 
     def _connect(self) -> sqlite3.Connection:

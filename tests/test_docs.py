@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from dashboard.config import DashboardSettings
 from gate.config import Settings
 from wheel.config import WheelSettings
 
@@ -17,7 +18,8 @@ READ = re.compile(r"(?:environ\.get|\benv|_optional_float)\(\s*\"([A-Z][A-Z0-9_]
 # Read by the code but set by docker-compose.yml for the container, not by the user's .env.
 SET_BY_COMPOSE = {"DECOY_KEY_FILE", "DECOY_DEFINITION"}
 # In the template but read by compose or a Dockerfile, not by the Python settings.
-READ_BY_COMPOSE = {"GATE_PORT", "COMPOSE_PROFILES", "DECOY_DEFINITION_FILE", "GATE_IMAGE", "WHEEL_INTERVAL_MINUTES"}
+READ_BY_COMPOSE = {"GATE_PORT", "COMPOSE_PROFILES", "DECOY_DEFINITION_FILE", "GATE_IMAGE", "WHEEL_INTERVAL_MINUTES",
+                   "DASHBOARD_PORT"}
 
 
 def documented() -> dict[str, tuple[bool, str]]:
@@ -31,7 +33,7 @@ def documented() -> dict[str, tuple[bool, str]]:
 
 
 def read_by_the_code() -> set[str]:
-    text = (ROOT / "gate/config.py").read_text() + (ROOT / "wheel/config.py").read_text()
+    text = "".join((ROOT / name).read_text() for name in ("gate/config.py", "wheel/config.py", "dashboard/config.py"))
     return set(READ.findall(text))
 
 
@@ -44,7 +46,7 @@ def clean_env(monkeypatch):
 
 
 def build():
-    return Settings.from_env(), WheelSettings.from_env()
+    return Settings.from_env(), WheelSettings.from_env(), DashboardSettings.from_env()
 
 
 def test_every_setting_the_code_reads_is_documented():
@@ -67,7 +69,8 @@ def test_the_template_as_written_is_a_valid_configuration(clean_env):
 
 
 def test_the_template_has_no_real_looking_secrets():
-    assert not re.search(r"(?i)(password|secret|token|apikey|api_key)\s*=\s*\S", EXAMPLE)
+    # A value on the same line as a secret-looking name (an empty `NAME=` is how a required secret is documented).
+    assert not re.search(r"(?im)^#?\s*\w*(password|secret|token|apikey|api_key)\w*[ \t]*=[ \t]*[^\s#]", EXAMPLE)
 
 
 @pytest.mark.parametrize("name", sorted(n for n, (commented, value) in documented().items() if commented and value))

@@ -33,7 +33,7 @@ Awareness (in the Gate): calm / alert / critical from recent hostile events -> s
 | 4 | Brain | normaliser (Eyes), pattern model, anomaly detector |
 | 5 | Decoy | fake-data honeypot described by a YAML definition; traps and honeytokens |
 | 6 | Wheel | learns rules and models from confirmed attackers; awareness levels |
-| 7 | Dashboard | not started |
+| 7 | Dashboard | in progress: login and live attack monitoring API; web UI and decoy editor next |
 | 8 | Kernel reflexes (eBPF) | not started, optional |
 
 ## Run the lab

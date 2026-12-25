@@ -21,3 +21,7 @@ venv/
 
 # Local compose overrides
 docker-compose.override.yml
+
+# The dashboard's built web UI and its Node dependencies
+dashboard/static/
+dashboard/frontend/node_modules/

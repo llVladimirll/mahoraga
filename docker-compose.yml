@@ -30,6 +30,9 @@ services:
   # Fast memory: bans and counters. Internal only, no published port.
   redis:
     image: redis:7-alpine
+    networks:
+      - default
+      - monitor-net  # so the dashboard can read the awareness level
 
   # Honeypot: answers with fake data described by a YAML definition (decoy/definitions/).
   # It sits on a network with no route to the real app, Redis or the internet, and
@@ -53,6 +56,48 @@ services:
       - gate         # the Gate creates the install key on first start
     networks:
       - decoy-net
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  # The dashboard: live attack monitoring (and, later, decoy configuration). Optional: start it with
+  # `--profile dashboard` (or COMPOSE_PROFILES=...,dashboard in .env). It shows attack data and can
+  # change the decoy, so it needs DASHBOARD_PASSWORD (at least 12 characters, no default) and is published
+  # on 127.0.0.1 only. It reads the attack log through a read-only mount and shares a network only with
+  # Redis, so it has no route to the real app or the Gate. A published port needs a network with outbound
+  # access, so unlike the decoy it is not cut off from the internet. It gets only the variables below,
+  # not the whole .env.
+  dashboard:
+    profiles: ["dashboard"]
+    image: ${DASHBOARD_IMAGE:-mahoraga-dashboard:local}
+    build:
+      context: .
+      dockerfile: dashboard/Dockerfile
+    environment:
+      SQLITE_PATH: /app/data/mahoraga.db
+      REDIS_URL: redis://redis:6379/0
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
+      DASHBOARD_SESSION_MINUTES: ${DASHBOARD_SESSION_MINUTES:-60}
+      DASHBOARD_POLL_SECONDS: ${DASHBOARD_POLL_SECONDS:-1}
+      DASHBOARD_ALLOWED_HOSTS: ${DASHBOARD_ALLOWED_HOSTS:-localhost,127.0.0.1,[::1]}
+      DASHBOARD_COOKIE_SECURE: ${DASHBOARD_COOKIE_SECURE:-false}
+    ports:
+      - "127.0.0.1:${DASHBOARD_PORT:-8090}:8090"
+    volumes:
+      - ./data:/app/data:ro
+    # data/ holds more than the attack log. Empty tmpfs mounts hide what the dashboard must never see:
+    # the install key (trap names and honeytokens derive from it), the trained models and the training data.
+    tmpfs:
+      - /app/data/decoy:size=4k,mode=0555
+      - /app/data/models:size=4k,mode=0555
+      - /app/data/train:size=4k,mode=0555
+    networks:
+      - monitor-net  # Redis only
+    depends_on:
+      - gate         # the Gate creates and upgrades the database
+      - redis
     read_only: true
     cap_drop:
       - ALL
@@ -88,3 +133,5 @@ networks:
   # internal: containers on it cannot reach the internet or any other network.
   decoy-net:
     internal: true
+  # The dashboard and Redis, and nothing else.
+  monitor-net:
