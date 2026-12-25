@@ -195,7 +195,9 @@ class Visitor:
 
     def look_around(self) -> None:
         for _ in range(self.rng.randint(1, 5)):
-            self.send("GET", "/rest/products/search?q=" + quote(self.search_term(), safe=""))
+            # The shop answers a search with an apostrophe in it with a 500 (it builds the query from raw text). That is
+            # the app's flaw, not a malformed request: the visitor typed ordinary words, so the request is kept.
+            self.send("GET", "/rest/products/search?q=" + quote(self.search_term(), safe=""), accept=(500,))
         for product in self.rng.sample(self.product_ids, k=self.rng.randint(1, 3)):
             self.send("GET", f"/api/Products/{product}")
             if self.rng.random() < 0.6:

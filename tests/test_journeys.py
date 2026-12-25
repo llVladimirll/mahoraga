@@ -21,6 +21,8 @@ class FakeShop:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path, body = request.url.path, (json.loads(request.content) if request.content else {})
         self.seen.append(f"{request.method} {request.url.raw_path.decode()}")
+        if path == "/api/Products/7":
+            return httpx.Response(404, text="no such product")
         if path == "/api/Products":
             return httpx.Response(200, json={"data": [{"id": i, "name": f"Fruit Juice {i} (500ml)"} for i in range(1, 12)]})
         if path == "/api/Users":
@@ -68,11 +70,18 @@ def test_visitors_do_the_things_shoppers_do():
 
 def test_only_requests_the_shop_accepted_are_kept_and_refusals_are_counted():
     recorder, shop = record(visitors=60)
-    assert len(recorder.rows) < len(shop.seen) + 1
-    searched = [r for r in recorder.rows if r["path"] == "/rest/products/search"]
-    assert all("'" not in r["query"].replace("%27", "'") for r in searched)  # the shop answered those with a 500
-    assert any("500" in key for key in recorder.refused)
-    assert recorder.examples[next(key for key in recorder.refused if "500" in key)].startswith("<html>")
+    assert len(recorder.rows) < len(shop.seen)
+    product_pages = [r for r in recorder.rows if journeys.path_template(r["path"])[0] == "/api/Products/{n}"]
+    assert all(r["path"] != "/api/Products/7" for r in product_pages)  # the fake shop has no product 7: a 404
+    assert recorder.refused["GET /api/Products/{n} 404"] and recorder.examples["GET /api/Products/{n} 404"] == "no such product"
+
+
+def test_a_search_with_an_apostrophe_is_kept_even_though_the_shop_answers_it_with_an_error():
+    """Juice Shop builds that query from raw text and fails; the visitor still typed ordinary words."""
+    recorder, _ = record(visitors=80)
+    searched = [r["query"] for r in recorder.rows if r["path"] == "/rest/products/search"]
+    assert any("%27" in query for query in searched)
+    assert not any("500" in key for key in recorder.refused)
 
 
 def test_a_long_poll_the_server_holds_open_is_still_recorded():

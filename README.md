@@ -119,7 +119,12 @@ python -m brain.profile show                                               # one
 ```
 
 - **What the journeys are.** Scripted visitors who browse, search, register, log in, fill a basket, write reviews and
-  leave feedback. Only requests the app accepted are kept. They are synthetic, so a profile built from them
+  leave feedback. Only requests the app accepted are kept, plus
+  searches with an apostrophe: Juice Shop builds that query from raw text and answers with a 500, which is the
+  app's flaw and not a malformed request. Mahoraga scores `O'Brien` as normal (0.01) and forwards it, and it
+  stops the real injection (`' OR 1=1--`, 0.99), so a person typing a name into this lab's search box gets the
+  shop's error either way. A virtual patch that escaped apostrophes would hide it, and would also hide the
+  vulnerability the lab exists to test, so it is future work and not built. They are synthetic, so a profile built from them
   describes Juice Shop as I scripted it, not the internet. Run them against the app directly (a throwaway
   container on a local port), not through a Gate that is in enforce mode with the decoy on: a flagged request
   would be answered with fake data and recorded as if the app had accepted it. The script refuses any target that
@@ -623,6 +628,7 @@ Ideas that need more evidence or design before building:
 - Benchmark against open-appsec, CrowdSec and ModSecurity; "Beat Mahoraga" tests with slow, disguised
   and poisoning attacks.
 - A CI workflow for GitHub that runs the tests and builds the images.
+- Virtual patching (rewriting a request to neutralise a known app bug, for example apostrophes in the shop's search).
 - Dashboard: user accounts, and a "decoy has loaded version N" indicator.
 
 Out of scope: host protection (file integrity, process monitoring, SSH guard) and a CVE watcher.
