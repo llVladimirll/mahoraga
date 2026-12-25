@@ -15,8 +15,10 @@ from pydantic import BaseModel, Field
 from redis.asyncio import Redis
 
 from dashboard import awareness as awareness_view
+from dashboard import decoy_api
 from dashboard.auth import LoginThrottle, Session, SessionStore, password_matches
 from dashboard.config import DashboardSettings
+from dashboard.decoy_store import DecoyConfigStore
 from dashboard.live import stream
 from dashboard.store import Store, StoreUnavailable
 
@@ -173,6 +175,11 @@ def create_app(settings: DashboardSettings | None = None, *, redis: Redis | None
             after=start, disconnected=request.is_disconnected)
         return StreamingResponse(events, media_type="text/event-stream",
                                  headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+    # --- decoy configuration -------------------------------------------------------------
+
+    decoy_api.register(app, store=DecoyConfigStore(Path(settings.decoy_config_dir)), shipped=Path(settings.decoy_definition),
+                       current_session=current_session, checked_session=checked_session)
 
     # --- the web UI ----------------------------------------------------------------------
 

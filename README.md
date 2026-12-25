@@ -143,7 +143,8 @@ writing a definition, not code. `decoy/definitions/juice-shop.yaml` is a complet
 app: my-app
 fallback: 404                     # mimic | 404 (see below)
 honeytokens: { track: true }
-traps: [ /admin/export-{hex} ]    # paths no real app has; {hex} is random per install
+traps:                            # paths no real app has; {hex} is random per install
+  - /admin/export-{hex}
 endpoints:
   - path: /api/items
     response:

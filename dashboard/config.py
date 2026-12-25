@@ -21,6 +21,9 @@ class DashboardSettings:
     cookie_secure: bool = False  # turn on when TLS is terminated in front of the dashboard
     poll_seconds: float = 1.0  # how often the live feed looks for new rows
     allowed_hosts: tuple[str, ...] = ("localhost", "127.0.0.1", "[::1]")
+    # Where an edited decoy definition is saved (the decoy and the Gate follow it), and the shipped one it replaces.
+    decoy_config_dir: str = "data/decoy-config"
+    decoy_definition: str = "decoy/definitions/juice-shop.yaml"
     # Not read from the environment: fixed limits, and a way for tests to end the live feed.
     login_max_failures: int = 5
     login_lock_seconds: int = 300
@@ -52,4 +55,6 @@ class DashboardSettings:
             cookie_secure=os.environ.get("DASHBOARD_COOKIE_SECURE", "false").strip().lower() in ("1", "true", "yes", "on"),
             poll_seconds=float(os.environ.get("DASHBOARD_POLL_SECONDS", "1")),
             allowed_hosts=tuple(h.strip().lower() for h in hosts.split(",") if h.strip()),
+            decoy_config_dir=os.environ.get("DASHBOARD_DECOY_CONFIG_DIR", "data/decoy-config"),
+            decoy_definition=os.environ.get("DECOY_DEFINITION", "decoy/definitions/juice-shop.yaml"),
         )

@@ -20,6 +20,9 @@ COPY dashboard/requirements.txt dashboard/requirements.txt
 RUN pip install --no-cache-dir -r dashboard/requirements.txt
 
 COPY dashboard/ dashboard/
+# The decoy's own validator and Exit Guard: a definition is checked with the same code the decoy and the Gate run.
+COPY decoy/ decoy/
+COPY exit_guard/ exit_guard/
 COPY --from=ui /static dashboard/static
 # the UI's source was only needed to build it
 RUN rm -rf dashboard/frontend

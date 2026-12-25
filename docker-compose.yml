@@ -88,10 +88,16 @@ services:
       DASHBOARD_POLL_SECONDS: ${DASHBOARD_POLL_SECONDS:-1}
       DASHBOARD_ALLOWED_HOSTS: ${DASHBOARD_ALLOWED_HOSTS:-localhost,127.0.0.1,[::1]}
       DASHBOARD_COOKIE_SECURE: ${DASHBOARD_COOKIE_SECURE:-false}
+      DASHBOARD_DECOY_CONFIG_DIR: /app/data/decoy-config
+      DECOY_DEFINITION: /app/definitions/${DECOY_DEFINITION_FILE:-juice-shop.yaml}
     ports:
       - "127.0.0.1:${DASHBOARD_PORT:-8090}:8090"
     volumes:
       - ./data:/app/data:ro
+      # The one place the dashboard may write: edited decoy definitions (the decoy and the Gate read them).
+      # Create it first, owned by the dashboard user: mkdir -p data/decoy-config && chown 10003 data/decoy-config
+      - ./data/decoy-config:/app/data/decoy-config
+      - ./decoy/definitions:/app/definitions:ro
     # data/ holds more than the attack log. Empty tmpfs mounts hide what the dashboard must never see:
     # the install key (trap names and honeytokens derive from it), the trained models and the training data.
     tmpfs:

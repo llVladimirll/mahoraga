@@ -13,7 +13,8 @@ The decoy program is the same for every app; only the definition changes. See
           fields:
             id: int
             name: { type: product_name }
-    traps: [ /admin/export-{hex} ]   # paths no real app has; {hex} is random per install
+    traps:                        # paths no real app has; {hex} is random per install
+      - /admin/export-{hex}
     honeytokens: { track: true }
 
 A field is a type name (``int``) or a mapping (``{type: float, range: [1, 9]}``). Besides the
