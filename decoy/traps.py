@@ -54,10 +54,19 @@ def normalise(path: str) -> str:
 
 def load_templates(definition_path: Path) -> tuple[str, ...]:
     """Read only the ``traps`` list of a definition file (the Gate needs nothing else)."""
+    return _read_lists(definition_path)[0]
+
+
+def load_armed_templates(definition_path: Path) -> tuple[str, ...]:
+    """Read only the ``armed_traps`` list: extra traps that are live only at the highest awareness level."""
+    return _read_lists(definition_path)[1]
+
+
+def _read_lists(definition_path: Path) -> tuple[tuple[str, ...], tuple[str, ...]]:
     try:
         document = yaml.safe_load(definition_path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as error:
         raise TrapError(f"{definition_path}: cannot read definition: {error}") from error
     if not isinstance(document, dict):
         raise TrapError(f"{definition_path}: a definition must be a mapping")
-    return check_templates(document.get("traps"))
+    return check_templates(document.get("traps")), check_templates(document.get("armed_traps"))

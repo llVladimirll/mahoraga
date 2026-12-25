@@ -14,6 +14,11 @@ class RuleStore:
     def __init__(self, client: Redis) -> None:
         self._redis = client
 
+    @property
+    def redis(self) -> Redis:
+        """The Redis connection, for read-only views that live outside the rule store."""
+        return self._redis
+
     def activate(self, rule_id: str, pattern: str, ttl: timedelta, turn: int) -> bool:
         """Store a rule, or refresh its expiry if it is already active. Returns True if it is new."""
         key = f"{PREFIX}{rule_id}"

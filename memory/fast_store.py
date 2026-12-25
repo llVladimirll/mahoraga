@@ -31,6 +31,11 @@ class FastStore:
             await self._redis.expire(key, window_seconds)
         return int(count)
 
+    async def strikes(self, ip: str) -> int:
+        """How many blocked requests ``ip`` has on record in the current window."""
+        value = await self._redis.get(f"strikes:{ip}")
+        return int(value) if value else 0
+
     async def send_to_decoy(self, ip: str, seconds: int) -> None:
         """Keep ``ip`` on the decoy for ``seconds``, so a decoy session stays coherent."""
         await self._redis.set(f"decoy:{ip}", 1, ex=seconds)

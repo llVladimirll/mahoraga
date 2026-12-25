@@ -55,20 +55,24 @@ class Rig:
     def __init__(self, settings: Settings, *, mode: str, brain_mode: str = "enforce", confident: float = 1.0,
                  sticky: int = 600, only_unusual: bool = False, decoy_transport: httpx.AsyncBaseTransport | None = None,
                  redis: FakeAsyncRedis | None = None, learned_refresh: float = 10.0,
-                 with_watch: bool = True, definition: Path = SHIPPED) -> None:
+                 with_watch: bool = True, definition: Path = SHIPPED, block_threshold: float | None = None,
+                 awareness_for=None, **settings_overrides) -> None:
         self.settings = replace(settings, decoy_mode=mode, brain_mode=brain_mode,
                                 brain_confident_threshold=confident, decoy_sticky_seconds=sticky,
-                                learned_rules_refresh_seconds=learned_refresh)
+                                learned_rules_refresh_seconds=learned_refresh, **settings_overrides)
         self.upstream = Upstream()
         self.redis = redis or FakeAsyncRedis()
         self.decoy = FakerDecoy.load(definition, KEY)
         self.spy = Spy(decoy_transport or httpx.ASGITransport(app=create_decoy_app(self.decoy)))
-        self.watch = DecoyWatch(self.decoy.trap_paths, HoneytokenTracker(KEY)) if with_watch else None
+        self.watch = (DecoyWatch(self.decoy.trap_paths, HoneytokenTracker(KEY), self.decoy.armed_trap_paths)
+                      if with_watch else None)
         # only_unusual: raise the pattern threshold out of reach so just the anomaly detector can object
-        brain = Brain.load(self.settings.model_dir, block_threshold=1.1 if only_unusual else None)
+        brain = Brain.load(self.settings.model_dir, block_threshold=1.1 if only_unusual else block_threshold)
+        self.awareness = awareness_for(self.redis, self.settings) if awareness_for else None
         self.client = TestClient(create_app(
             self.settings, transport=httpx.MockTransport(self.upstream), redis=self.redis, brain=brain,
-            watch=self.watch, decoy=RemoteDecoy("http://decoy.test", 3, transport=self.spy)))
+            watch=self.watch, decoy=RemoteDecoy("http://decoy.test", 3, transport=self.spy),
+            awareness=self.awareness))
 
     def __enter__(self) -> "Rig":
         self.client.__enter__()

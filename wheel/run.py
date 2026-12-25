@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 
 from redis import Redis
 
-from wheel import benign
+from wheel import awareness_view, benign
 from wheel.config import WheelSettings
 from wheel.confirm import Collection, collect
 from wheel.families import cluster, has_payload
@@ -41,6 +41,7 @@ def run_turn(
         store = store or RuleStore(Redis.from_url(settings.redis_url, socket_timeout=5))
         learning = learn(collection, store, turns, turn, settings, now)
         learning["model"] = retrain_if_due(collection, store, turns, turn, settings, now)
+        learning["awareness"] = awareness_view.read(store.redis)["level"]  # the Gate's level, noted for the record
     except Exception as error:
         turns.finish(turn, "failed", {"error": f"{type(error).__name__}: {error}"})
         raise

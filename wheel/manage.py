@@ -4,11 +4,15 @@
     python -m wheel.manage remove RULE_ID    deactivate one rule immediately
     python -m wheel.manage models            model versions and recent retraining attempts
     python -m wheel.manage rollback          go back one model version (or to the original models)
+    python -m wheel.manage awareness         the Gate's current awareness level and recent changes
 """
 
 import argparse
 import json
+import sqlite3
 import sys
+from contextlib import closing
+from datetime import datetime, timezone
 
 from redis import Redis
 
@@ -26,12 +30,15 @@ def main(argv: list[str] | None = None) -> int:
     remove.add_argument("rule_id")
     commands.add_parser("models", help="show model versions and recent retraining attempts")
     commands.add_parser("rollback", help="switch back to the previous model version, or to the original models")
+    commands.add_parser("awareness", help="show the Gate's awareness level (calm, alert, critical)")
     args = parser.parse_args(argv)
     settings = WheelSettings.from_env()
     if args.command == "models":
         return _models(settings)
     if args.command == "rollback":
         return _rollback(settings)
+    if args.command == "awareness":
+        return _awareness(settings)
     return _rules(settings, args)
 
 
@@ -64,6 +71,29 @@ def _models(settings: WheelSettings) -> int:
     if not attempts:
         print("no retraining attempts yet")
     return 0
+
+
+def _awareness(settings: WheelSettings) -> int:
+    from wheel import awareness_view
+
+    state = awareness_view.read(Redis.from_url(settings.redis_url, socket_timeout=5))
+    print(f"awareness level: {state['level']}")
+    print(f"recent hostile events: {state['events']} from {state['sessions']} session(s), {state['thefts']} confirmed theft(s)")
+    if state["since"]:
+        print(f"at this level since {datetime.fromtimestamp(state['since'], timezone.utc):%Y-%m-%d %H:%M:%S} UTC")
+    for row in _recent_changes(settings.sqlite_path):
+        print(f"  {row['ts']}  {row['from_level']} -> {row['to_level']}  ({row['sessions']} session(s), {row['events']} event(s))")
+    return 0
+
+
+def _recent_changes(path: str) -> list:
+    """The last few level changes the Gate recorded (none if it has not recorded any yet)."""
+    try:
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            return conn.execute("SELECT * FROM awareness_changes ORDER BY id DESC LIMIT 8").fetchall()
+    except sqlite3.Error:
+        return []
 
 
 def _rollback(settings: WheelSettings) -> int:

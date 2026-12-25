@@ -337,6 +337,57 @@ ones it trained on (same attacker, same family), so it shows the model learned t
 generalises to variants an attacker has not tried yet. One attacker who earns a trap hit still
 supplies the confirmed samples, bounded by the per-session cap and the exam.
 
+## Awareness levels
+
+The Gate has three levels of alertness, **Calm**, **Alert** and **Critical**. It computes them itself,
+live (the Wheel runs only every half hour and is optional, so it only *reads* the level).
+
+**What raises it.** Every hostile event is kept in Redis for `AWARENESS_WINDOW_SECONDS` (600) with the
+opaque session it came from: a trap path asked for, a decoy honeytoken used, a request blocked by a rule,
+or an attack the model is confident about. Rate-limit throttles, Exit Guard blocks and ordinary traffic
+never count. The level follows **distinct sources**, not event counts:
+
+| level | when |
+|---|---|
+| Alert | events from `AWARENESS_ALERT_SESSIONS` (2) different sessions, **or** one confirmed honeytoken theft |
+| Critical | events from `AWARENESS_CRITICAL_SESSIONS` (4) different sessions, **or** a theft plus a second session |
+
+So one attacker, however noisy, stays Calm; by stealing a honeytoken it can reach Alert but **never
+Critical on its own**. The settings refuse a configuration where one source could reach Critical.
+(A source here is one client address, so a distributed attacker is several sources, which is the point.)
+
+**What it changes.**
+
+| | Calm | Alert | Critical |
+|---|---|---|---|
+| Brain thresholds | normal | x `AWARENESS_ALERT_FACTOR` (0.9) | x `AWARENESS_CRITICAL_FACTOR` (0.8) |
+| Rate limit | normal | normal | suspicious clients only get x `AWARENESS_CRITICAL_RATE_FACTOR` (0.25) |
+| Extra traps | not watched, not served, not advertised | same | live |
+
+- **Thresholds** apply to both the pattern and the anomaly threshold, so more borderline requests are
+  called attacks and, with the decoy on, are sent to it. The factor is clamped to 0.8 to 1.0 in the Brain
+  itself: raising the alarm can make it somewhat stricter, never wildly so, and never more lenient.
+- **The rate cut** applies only to clients that already have a strike or sit on the decoy. Everyone else
+  keeps the normal limit, so an attacker cannot use Critical to throttle real users.
+- **Extra traps** are the definition's `armed_traps:` (random per install, like the others). At Critical
+  the Gate watches them, tells the decoy to serve them (the `X-Mahoraga-Armed` header, which carries no
+  client data) and the decoy's `robots.txt` starts advertising them through `armed_body`. Before that
+  nothing links to them, and the definition loader refuses to let a normal page mention one.
+
+**How it falls.** A raised level lasts at least `AWARENESS_HOLD_SECONDS` (300), then drops **one step at
+a time** once events have aged out of the window, so it cannot flap. With no new events it always returns
+to Calm: the stored level expires with its events. If Redis is down, the last known level stays (Calm at
+start) and requests are never stopped because of it.
+
+`python -m wheel.manage awareness` shows the level, the recent evidence and the last changes. Every
+change is also kept (counts only, no addresses) in the `awareness_changes` table, and the Wheel notes
+the level in each turn's summary. `AWARENESS=off` turns the whole feature off.
+
+**Limits.** The thresholds are defaults, not measurements: I have not seen real attack traffic, only
+my own tests. A distributed attacker with four addresses can still push the firewall to Critical, which
+is what the level exists to notice, but then the Brain is stricter and suspicious clients are rate-cut for
+a while. The tightening is bounded to 20% so a false alarm costs little.
+
 ## Exit Guard
 
 Every response is scanned before it leaves the Gate. A response is replaced by a

@@ -19,6 +19,7 @@ class DecoyRequest:
     method: str
     path: str
     session_id: str = ""  # stable and opaque, derived by the Gate; "" if unknown
+    armed: bool = False  # the Gate is at its highest awareness level: the extra traps are live
 
 
 @dataclass(frozen=True)

@@ -18,6 +18,7 @@ from decoy.install import read_key
 DEFAULT_DEFINITION = Path(__file__).parent / "definitions" / "juice-shop.yaml"
 DEFAULT_KEY_FILE = "/app/secrets/install.key"
 SESSION_HEADER = "x-mahoraga-session"
+ARMED_HEADER = "x-mahoraga-armed"
 ALL_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"]
 
 
@@ -36,8 +37,9 @@ def create_app(backend: DecoyBackend | None = None) -> FastAPI:
     @app.api_route("/{path:path}", methods=ALL_METHODS)
     async def answer(request: Request, path: str) -> Response:
         # Only method, path and session are passed on: the query string and body are never read.
+        armed = request.headers.get(ARMED_HEADER) == "1"
         result = decoy.handle(DecoyRequest(request.method, request.url.path,
-                                           request.headers.get(SESSION_HEADER, "")[:64]))
+                                           request.headers.get(SESSION_HEADER, "")[:64], armed))
         return Response(result.body, result.status, result.headers, result.media_type)
 
     return app

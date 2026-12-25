@@ -3,6 +3,8 @@
 import os
 from dataclasses import dataclass
 
+from brain.brain import MIN_TIGHTENING
+
 
 def _optional_float(name: str) -> float | None:
     value = os.environ.get(name, "").strip()
@@ -47,6 +49,16 @@ class Settings:
     learned_rules_refresh_seconds: float = 10.0
     # How often the Gate checks whether the Wheel promoted a new model. 0 turns hot reloading off.
     model_reload_seconds: float = 15.0
+    # Awareness levels (calm / alert / critical): how worried the firewall is, from recent hostile events.
+    awareness_enabled: bool = True
+    awareness_window_seconds: int = 600  # hostile events older than this no longer count
+    awareness_hold_seconds: int = 300  # a raised level lasts at least this long, and drops one step at a time
+    awareness_refresh_seconds: float = 5.0  # how often the level is recomputed
+    awareness_alert_sessions: int = 2  # distinct hostile sessions that raise Alert (one confirmed theft also does)
+    awareness_critical_sessions: int = 4  # ... and Critical (a confirmed theft plus a second session also does)
+    awareness_alert_factor: float = 0.9  # the Brain's thresholds are multiplied by this at Alert
+    awareness_critical_factor: float = 0.8  # ... and by this at Critical
+    awareness_critical_rate_factor: float = 0.25  # at Critical, suspicious clients get this share of the rate limit
     # Where the per-install key lives and which decoy definition lists the trap paths.
     # None disables trap and honeytoken watching (tests, or no decoy files at all).
     decoy_key_file: str | None = None
@@ -57,6 +69,15 @@ class Settings:
             raise ValueError(f"DECOY_MODE must be one of {DECOY_MODES}, got {self.decoy_mode!r}")
         if not 0 < self.brain_confident_threshold <= 1:
             raise ValueError("BRAIN_CONFIDENT_THRESHOLD must be above 0 and at most 1")
+        if not MIN_TIGHTENING <= self.awareness_critical_factor <= self.awareness_alert_factor <= 1:
+            raise ValueError(f"AWARENESS_CRITICAL_FACTOR <= AWARENESS_ALERT_FACTOR <= 1, and neither below {MIN_TIGHTENING}")
+        if not 0 < self.awareness_critical_rate_factor <= 1:
+            raise ValueError("AWARENESS_CRITICAL_RATE_FACTOR must be above 0 and at most 1")
+        if not 1 <= self.awareness_alert_sessions < self.awareness_critical_sessions:
+            # Critical above at least 1 means at least 2 sources: one source on its own can never reach it.
+            raise ValueError("AWARENESS_ALERT_SESSIONS must be at least 1 and below AWARENESS_CRITICAL_SESSIONS")
+        if self.awareness_window_seconds < 1 or self.awareness_hold_seconds < 0 or self.awareness_refresh_seconds < 0:
+            raise ValueError("the awareness window must be positive, and the hold and refresh times not negative")
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -86,6 +107,15 @@ class Settings:
             decoy_timeout=float(os.environ.get("DECOY_TIMEOUT_SECONDS", "3")),
             learned_rules_refresh_seconds=float(os.environ.get("LEARNED_RULES_REFRESH_SECONDS", "10")),
             model_reload_seconds=float(os.environ.get("MODEL_RELOAD_SECONDS", "15")),
+            awareness_enabled=os.environ.get("AWARENESS", "on").strip().lower() not in ("off", "0", "false", "no"),
+            awareness_window_seconds=int(os.environ.get("AWARENESS_WINDOW_SECONDS", "600")),
+            awareness_hold_seconds=int(os.environ.get("AWARENESS_HOLD_SECONDS", "300")),
+            awareness_refresh_seconds=float(os.environ.get("AWARENESS_REFRESH_SECONDS", "5")),
+            awareness_alert_sessions=int(os.environ.get("AWARENESS_ALERT_SESSIONS", "2")),
+            awareness_critical_sessions=int(os.environ.get("AWARENESS_CRITICAL_SESSIONS", "4")),
+            awareness_alert_factor=float(os.environ.get("AWARENESS_ALERT_FACTOR", "0.9")),
+            awareness_critical_factor=float(os.environ.get("AWARENESS_CRITICAL_FACTOR", "0.8")),
+            awareness_critical_rate_factor=float(os.environ.get("AWARENESS_CRITICAL_RATE_FACTOR", "0.25")),
             decoy_key_file=os.environ.get("DECOY_KEY_FILE", "data/decoy/install.key") or None,
             decoy_definition=os.environ.get("DECOY_DEFINITION", "decoy/definitions/juice-shop.yaml") or None,
         )

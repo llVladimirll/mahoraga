@@ -21,6 +21,12 @@ traps:
   - /rest/admin/export-{hex}
   - /ftp/backup-{hex}.sql.bak
 
+# Extra traps that are live only while the Gate is at its highest awareness level (Critical).
+# Until then the Gate does not watch them, the decoy does not serve them, and nothing links to them.
+armed_traps:
+  - /api/internal/dump-{hex}
+  - /backup-{hex}.tar.gz
+
 # Tables shared between endpoints, so a product has the same id and name in the list and on
 # its detail page. Optional: endpoints can also generate their data inline.
 collections:
@@ -61,6 +67,7 @@ endpoints:
     response:
       type: text
       body: "User-agent: *\nDisallow: {trap:0}\n"
+      armed_body: "User-agent: *\nDisallow: {trap:0}\nDisallow: {armed_trap:0}\nDisallow: {armed_trap:1}\n"
 
   - path: /rest/products
     response:

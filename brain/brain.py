@@ -35,6 +35,7 @@ class Assessment:
     anomaly: float | None = None  # anomaly detector: higher = more unusual
 
 
+MIN_TIGHTENING = 0.8  # thresholds are never lowered below this share of their normal value
 CURRENT = "current"  # a version folder (or link to one) the Wheel promoted models into
 KINDS = ("tfidf-logreg", "random-forest")
 
@@ -157,16 +158,22 @@ class Brain:
     def loaded(self) -> bool:
         return self._models.pattern is not None or self._models.anomaly is not None
 
-    def assess(self, path: str, query: str, body: str) -> Assessment:
+    def assess(self, path: str, query: str, body: str, tighten: float = 1.0) -> Assessment:
+        """Score a request. ``tighten`` below 1 lowers both thresholds (the firewall is on alert).
+
+        It is clamped to [MIN_TIGHTENING, 1]: raising the alarm can make the Brain somewhat
+        stricter, never wildly so, and never more lenient than normal.
+        """
         models = self._models  # one snapshot for the whole call, even if a reload happens meanwhile
+        tighten = min(1.0, max(MIN_TIGHTENING, tighten))
         parts = (path[:MAX_PART_CHARS], query[:MAX_PART_CHARS], body[:MAX_PART_CHARS])
         score = self._score_pattern(models, parts)
-        if score is not None and models.block is not None and score >= models.block:
+        if score is not None and models.block is not None and score >= models.block * tighten:
             return Assessment("attack", score)
         if not query and not body and PLAIN_PATH.match(path):
             return Assessment("normal", score)  # too little input to be "unusual"
         anomaly = self._score_anomaly(models, parts)
-        if anomaly is not None and models.unusual is not None and anomaly >= models.unusual:
+        if anomaly is not None and models.unusual is not None and anomaly >= models.unusual * tighten:
             return Assessment("unusual", score, anomaly)
         return Assessment("normal", score, anomaly)
 

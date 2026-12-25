@@ -13,12 +13,14 @@ from brain.brain import Brain
 from decoy.backend import DecoyRequest
 from decoy.watch import DecoyWatch
 from gate.access_log import log_request, setup_logging
+from gate.awareness import Awareness
 from gate.config import Settings
 from gate.decoy_client import DecoyUnavailable, RemoteDecoy
 from gate.learned_rules import LearnedRules
 from gate.firewall import Decision, Firewall
 from gate.proxy import forward, inspection_target
 from memory.attack_log import AttackLog
+from memory.awareness_log import AwarenessLog
 from memory.fast_store import FastStore
 from memory.samples import SampleStore
 
@@ -52,7 +54,7 @@ async def answer_from_decoy(app: FastAPI, decision, request: Request, client_ip:
     the firewall falls back to what it would have done with the decoy off.
     """
     try:
-        reply = await app.state.decoy.handle(DecoyRequest(request.method, path, decision.session))
+        reply = await app.state.decoy.handle(DecoyRequest(request.method, path, decision.session, decision.armed))
     except DecoyUnavailable:
         fallback = await app.state.firewall.decoy_failed(
             decision, client_ip=client_ip, method=request.method,
@@ -69,8 +71,9 @@ def create_app(
     brain: Brain | None = None,
     watch: DecoyWatch | None = None,
     decoy: RemoteDecoy | None = None,
+    awareness: Awareness | None = None,
 ) -> FastAPI:
-    """Build the Gate app. ``transport``, ``redis``, ``brain``, ``watch`` and ``decoy`` let tests replace I/O."""
+    """Build the Gate app. ``transport``, ``redis``, ``brain``, ``watch``, ``decoy`` and ``awareness`` let tests replace I/O."""
     settings = settings or Settings.from_env()
 
     @asynccontextmanager
@@ -86,10 +89,18 @@ def create_app(
         models = brain or Brain.load(
             settings.model_dir, settings.brain_block_threshold, settings.brain_anomaly_threshold
         )
+        level_tracker = awareness
+        if level_tracker is None and settings.awareness_enabled:
+            history = AwarenessLog(settings.sqlite_path)
+            level_tracker = Awareness(
+                redis_client, settings,
+                on_change=lambda old, new, found: history.record(old, new, found.sessions, found.events, found.thefts),
+            )
         app.state.firewall = Firewall(
             settings, FastStore(redis_client), AttackLog(settings.sqlite_path), models,
             watch or load_watch(settings), SampleStore(settings.sqlite_path),
             LearnedRules(redis_client, settings.learned_rules_refresh_seconds),
+            level_tracker,
         )
         app.state.decoy = decoy or (
             RemoteDecoy(settings.decoy_url, settings.decoy_timeout) if settings.decoy_mode == "on" else None

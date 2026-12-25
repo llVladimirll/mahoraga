@@ -32,6 +32,7 @@ class Generator:
         self._tracker = tracker  # None: honeytoken fields become ordinary untracked tokens
         self._pool = FakerPool()
         self.trap_paths = traps.resolve(definition.trap_templates, key)
+        self.armed_trap_paths = traps.resolve(definition.armed_trap_templates, key)
         self._tables = self._build_tables(definition.collections)
 
     def seed(self, *parts: str) -> int:
@@ -44,11 +45,13 @@ class Generator:
         factory = FakeFactory(self.seed("page", session_id, path), self._pool)
         return self._fill(node, factory, params, session_id)
 
-    def static_body(self, static: Static) -> str:
-        """The text of a fixed response, with ``{trap:N}`` replaced by the n-th trap path."""
-        text = static.body
+    def static_body(self, static: Static, armed: bool = False) -> str:
+        """The text of a fixed response, with ``{trap:N}`` (and, if armed, ``{armed_trap:N}``) filled in."""
+        text = static.armed_body if armed and static.armed_body is not None else static.body
         for index, trap_path in enumerate(self.trap_paths):
             text = text.replace(f"{{trap:{index}}}", trap_path)
+        for index, trap_path in enumerate(self.armed_trap_paths):
+            text = text.replace(f"{{armed_trap:{index}}}", trap_path)
         return text
 
     def _build_tables(self, collections: dict[str, Collection]) -> dict[str, list[dict[str, Any]]]:

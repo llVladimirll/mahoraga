@@ -292,8 +292,12 @@ def test_untracked_mode_hands_out_plain_tokens():
 
 # --- the interface -----------------------------------------------------------------------
 
-def test_a_decoy_is_given_only_a_method_a_path_and_a_session():
-    assert [name for name in DecoyRequest.__dataclass_fields__] == ["method", "path", "session_id"]
+def test_a_decoy_is_given_only_a_method_a_path_a_session_and_the_gates_alert_state():
+    """Nothing the client sent beyond the path: no query, body, headers, cookies or address.
+
+    ``armed`` is the Gate's own state (whether it is at its highest awareness level), not client data.
+    """
+    assert [name for name in DecoyRequest.__dataclass_fields__] == ["method", "path", "session_id", "armed"]
 
 
 def test_another_strategy_can_replace_the_faker_decoy_behind_the_same_interface():

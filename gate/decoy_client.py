@@ -7,6 +7,7 @@ import httpx
 from decoy.backend import DecoyRequest, DecoyResponse
 
 SESSION_HEADER = "X-Mahoraga-Session"
+ARMED_HEADER = "X-Mahoraga-Armed"
 _SKIP_HEADERS = {"content-length", "content-encoding", "transfer-encoding", "connection", "date", "server"}
 
 
@@ -28,8 +29,11 @@ class RemoteDecoy:
     async def handle(self, request: DecoyRequest) -> DecoyResponse:
         # Percent-encode the path ourselves: a decoded '?' or '#' in it must not be read as a query.
         url = self._base.copy_with(raw_path=quote(request.path, safe="/").encode())
+        headers = {SESSION_HEADER: request.session_id}
+        if request.armed:
+            headers[ARMED_HEADER] = "1"
         try:
-            reply = await self._client.request(request.method, url, headers={SESSION_HEADER: request.session_id})
+            reply = await self._client.request(request.method, url, headers=headers)
         except httpx.HTTPError as error:
             raise DecoyUnavailable(type(error).__name__) from error
         if reply.status_code >= 500:

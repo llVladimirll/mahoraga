@@ -11,6 +11,7 @@ from brain.brain import Brain
 from brain.eyes import body_parts
 from brain.rules import match_request, match_rules
 from decoy.watch import DecoyWatch
+from gate.awareness import Awareness, Posture, session_of
 from gate.learned_rules import LearnedRules
 from gate.scrub import scrub_body, scrub_text
 from exit_guard.guard import ExitGuard, GuardLimits
@@ -31,6 +32,7 @@ class Decision:
     retry_after: int | None = None
     decoy: bool = False  # answer from the decoy instead of stopping or forwarding
     session: str = ""  # the opaque session id the decoy will see
+    armed: bool = False  # tell the decoy its extra traps are live (highest awareness level)
     fallback: "Decision | None" = None  # what to do if the decoy cannot answer (None = forward)
 
 
@@ -46,6 +48,7 @@ class Firewall:
         watch: DecoyWatch | None = None,
         samples: SampleStore | None = None,
         learned: LearnedRules | None = None,
+        awareness: Awareness | None = None,
     ) -> None:
         self._s = settings
         self._store = store
@@ -54,6 +57,7 @@ class Firewall:
         self._watch = watch
         self._samples = samples
         self._learned = learned
+        self._awareness = awareness
         self._reload_checked = time.monotonic()
         self._reloading = False
         # Routing to the decoy needs the install key (for session ids), so no watch means no decoy.
@@ -95,10 +99,11 @@ class Firewall:
         ``credentials`` is the text of the Authorization and Cookie headers. It is only
         compared against honeytokens, never logged or stored.
         """
-        early = await self._check_ban_and_rate(client_ip, method, path, query)
+        posture = await self._posture()
+        early = await self._check_ban_and_rate(client_ip, method, path, query, posture)
         if early:
             return early
-        signal = await self._check_decoy_signals(client_ip, method, path, query, body, credentials)
+        signal = await self._check_decoy_signals(client_ip, method, path, query, body, credentials, posture)
 
         text = body.decode("utf-8", errors="ignore")
         learned = await self._learned.current() if self._learned else ()
@@ -106,9 +111,10 @@ class Firewall:
         if rule:  # a rule hit (fixed first, then learned) is blocked, never sent to the decoy
             await self._record(client_ip, method, path, query, rule.id, "blocked")
             await self._add_strike(client_ip)
+            await self._note(client_ip, "rule")
             return Decision(403, rule.id)
 
-        request = _Request(client_ip, method, path, query, text)
+        request = _Request(client_ip, method, path, query, text, posture)
         if signal:  # a trap path or a stolen honeytoken: the client is an attacker
             return await self._send_or_note(request, signal, verdict=signal, record_row=False)
         if self._decoy_on and await self._on_decoy(client_ip):
@@ -117,8 +123,20 @@ class Firewall:
                                         fallback=await self._brain_fallback(request))
         return await self._check_brain(request)
 
+    async def _posture(self) -> Posture:
+        """How worried the firewall is right now (Calm when awareness is off)."""
+        return await self._awareness.posture() if self._awareness else Posture()
+
+    async def _note(self, client_ip: str, kind: str) -> None:
+        """Count a hostile event toward the awareness level (a no-op when awareness is off)."""
+        if self._awareness:
+            await self._awareness.note(self._session(client_ip), kind)
+
+    def _session(self, client_ip: str) -> str:
+        return self._watch.session_for(client_ip) if self._watch is not None else session_of(client_ip)
+
     async def _check_ban_and_rate(
-        self, client_ip: str, method: str, path: str, query: str
+        self, client_ip: str, method: str, path: str, query: str, posture: Posture = Posture()
     ) -> Decision | None:
         try:
             if await self._store.is_banned(client_ip):
@@ -132,10 +150,23 @@ class Firewall:
         if count > self._s.rate_limit_requests:
             await self._record(client_ip, method, path, query, "rate-limit", "throttled")
             return Decision(429, "rate-limit", retry_after=self._s.rate_limit_window)
+        reduced = max(1, int(self._s.rate_limit_requests * posture.rate_factor))
+        if posture.rate_factor < 1 and count > reduced and await self._is_suspicious(client_ip):
+            # Critical: a client that already earned a strike, or sits on the decoy, gets a smaller allowance.
+            await self._record(client_ip, method, path, query, "rate-limit:critical", "throttled")
+            return Decision(429, "rate-limit", retry_after=self._s.rate_limit_window)
         return None
 
+    async def _is_suspicious(self, client_ip: str) -> bool:
+        """Has this client already shown hostile behaviour (a strike) or been put on the decoy?"""
+        try:
+            return await self._store.strikes(client_ip) > 0 or await self._store.is_on_decoy(client_ip)
+        except RedisError:
+            return False
+
     async def _check_decoy_signals(
-        self, client_ip: str, method: str, path: str, query: str, body: bytes, credentials: str
+        self, client_ip: str, method: str, path: str, query: str, body: bytes, credentials: str,
+        posture: Posture = Posture(),
     ) -> str | None:
         """Log (and count as a strike) a request for a trap path or one using a honeytoken.
 
@@ -147,15 +178,17 @@ class Firewall:
         if self._watch is None:
             return None
         signal = None
-        if self._watch.is_trap(path):
+        if self._watch.is_trap(path, armed=posture.armed):
             await self._record(client_ip, method, path, query, "decoy:trap", "trap-hit", verdict="attacker-confirmed")
             await self._add_strike(client_ip)
+            await self._note(client_ip, "trap")
             signal = "trap"
         text = body.decode("utf-8", errors="ignore")
         if self._watch.stolen_tokens(credentials, path, query, text):
             await self._record(client_ip, method, path, query, "decoy:honeytoken", "honeytoken-used",
                                verdict="theft-confirmed")
             await self._add_strike(client_ip)
+            await self._note(client_ip, "honeytoken")
             signal = "honeytoken"
         return signal
 
@@ -192,6 +225,8 @@ class Firewall:
                 return routed
 
         if assessment.verdict == "attack":
+            if not uncertain:
+                await self._note(request.client_ip, "brain")  # the model is confident: evidence for awareness
             action = "blocked" if enforce else "shadow-block"
             await self._record(*request.head, "brain:pattern", action, assessment.score, "attack", assessment.anomaly)
             if enforce:
@@ -222,7 +257,9 @@ class Firewall:
         if not self._brain.loaded:
             return None
         try:
-            return await asyncio.to_thread(self._brain.assess, request.path, request.query, request.text)
+            return await asyncio.to_thread(
+                self._brain.assess, request.path, request.query, request.text, request.posture.block_factor
+            )
         except Exception:  # a model fault must never stop traffic
             log.exception("brain failed; request allowed")
             return None
@@ -262,7 +299,7 @@ class Firewall:
                            getattr(assessment, "score", None), verdict, getattr(assessment, "anomaly", None))
         await self._save_sample(request, "decoy", reason, assessment)
         return Decision(200, f"decoy:{reason}", decoy=True, session=self._watch.session_for(request.client_ip),
-                        fallback=fallback)
+                        armed=request.posture.armed, fallback=fallback)
 
     async def decoy_failed(self, decision: Decision, *, client_ip: str, method: str, path: str, query: str) -> Decision | None:
         """The decoy could not answer: do what would have happened with the decoy off.
@@ -343,6 +380,7 @@ class _Request:
     path: str
     query: str
     text: str  # the body, decoded
+    posture: Posture = Posture()  # how worried the firewall was when this request arrived
 
     @property
     def head(self) -> tuple[str, str, str, str]:

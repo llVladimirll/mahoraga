@@ -44,6 +44,7 @@ FALLBACKS = ("mimic", "404")
 STATIC_TYPES = {"html": "text/html; charset=utf-8", "text": "text/plain; charset=utf-8"}
 _PARAM = re.compile(r"\{(\w+)\}")
 _TRAP_LINK = re.compile(r"\{trap:(\d+)\}")
+_ARMED_LINK = re.compile(r"\{armed_trap:(\d+)\}")
 
 
 class DefinitionError(ValueError):
@@ -114,10 +115,15 @@ Node = Value | Obj | Items | Table | Row | Param | TrapLink | HoneytokenField
 
 @dataclass(frozen=True)
 class Static:
-    """A whole response that is plain HTML or text (``{trap:N}`` in it becomes a trap path)."""
+    """A whole response that is plain HTML or text (``{trap:N}`` in it becomes a trap path).
+
+    ``armed_body``, if given, replaces ``body`` while the Gate is at its highest awareness level.
+    Only it may link to the armed traps, so they are never advertised before they are live.
+    """
 
     media_type: str
     body: str
+    armed_body: str | None = None
 
 
 @dataclass(frozen=True)
@@ -157,6 +163,7 @@ class Definition:
     collections: Mapping[str, Collection]
     endpoints: tuple[Endpoint, ...]
     trap_templates: tuple[str, ...]
+    armed_trap_templates: tuple[str, ...]
     track_honeytokens: bool
     not_found: Static
 
@@ -181,13 +188,17 @@ def parse_definition(document: Any) -> Definition:
         raise DefinitionError(f"fallback must be one of {FALLBACKS}, got {fallback!r}")
     try:
         templates = traps.check_templates(document.get("traps"))
+        armed_templates = traps.check_templates(document.get("armed_traps"))
     except traps.TrapError as error:
         raise DefinitionError(str(error)) from error
     collections = {name: _parse_collection(name, spec)
                    for name, spec in _mapping(document, "collections").items()}
-    endpoints = tuple(_parse_endpoint(index, raw, collections, len(templates))
+    endpoints = tuple(_parse_endpoint(index, raw, collections, len(templates), len(armed_templates))
                       for index, raw in enumerate(_list(document, "endpoints")))
-    _reject_traps_that_shadow_endpoints(templates, endpoints)
+    overlap = set(templates) & set(armed_templates)
+    if overlap:
+        raise DefinitionError(f"{sorted(overlap)} is listed in both 'traps' and 'armed_traps'")
+    _reject_traps_that_shadow_endpoints(templates + armed_templates, endpoints)
     honeytokens = _mapping(document, "honeytokens")
     return Definition(
         app=str(document.get("app", "unnamed")),
@@ -196,9 +207,10 @@ def parse_definition(document: Any) -> Definition:
         collections=collections,
         endpoints=endpoints,
         trap_templates=templates,
+        armed_trap_templates=armed_templates,
         track_honeytokens=bool(honeytokens.get("track", True)),
         not_found=_parse_static(document.get("not_found", {"type": "text", "body": "Not Found"}),
-                                "not_found", len(templates)),
+                                "not_found", len(templates), len(armed_templates)),
     )
 
 
@@ -219,7 +231,9 @@ def _parse_collection(name: str, spec: Any) -> Collection:
     return Collection(count=count, fields=fields)
 
 
-def _parse_endpoint(index: int, raw: Any, collections: Mapping[str, Collection], trap_count: int) -> Endpoint:
+def _parse_endpoint(
+    index: int, raw: Any, collections: Mapping[str, Collection], trap_count: int, armed_count: int = 0
+) -> Endpoint:
     where = f"endpoint {index}"
     if not isinstance(raw, dict) or not isinstance(raw.get("path"), str) or not raw["path"].startswith("/"):
         raise DefinitionError(f"{where}: needs a 'path' starting with '/'")
@@ -242,7 +256,7 @@ def _parse_endpoint(index: int, raw: Any, collections: Mapping[str, Collection],
         path=raw["path"],
         status=status,
         headers=_headers(raw.get("headers"), where),
-        response=_parse_static(response, where, trap_count) if is_static else _parse_node(response, where, scope),
+        response=_parse_static(response, where, trap_count, armed_count) if is_static else _parse_node(response, where, scope),
     )
 
 
@@ -360,16 +374,25 @@ def _honeytoken_node(args: Mapping[str, Any], where: str, scope: _Scope) -> Hone
     return HoneytokenField()
 
 
-def _parse_static(raw: Any, where: str, trap_count: int) -> Static:
+def _parse_static(raw: Any, where: str, trap_count: int, armed_count: int = 0) -> Static:
     if not isinstance(raw, dict) or raw.get("type") not in STATIC_TYPES or not isinstance(raw.get("body"), str):
         raise DefinitionError(f"{where}: expected {{type: html|text, body: '...'}}")
-    _only(raw, {"type", "body"}, where)
-    if len(raw["body"]) > MAX_STATIC_CHARS:
-        raise DefinitionError(f"{where}: body is longer than {MAX_STATIC_CHARS} characters")
-    for index in _TRAP_LINK.findall(raw["body"]):
-        if int(index) >= trap_count:
-            raise DefinitionError(f"{where}: {{trap:{index}}} needs a matching entry in 'traps'")
-    return Static(STATIC_TYPES[raw["type"]], raw["body"])
+    _only(raw, {"type", "body", "armed_body"}, where)
+    armed_body = raw.get("armed_body")
+    if armed_body is not None and not isinstance(armed_body, str):
+        raise DefinitionError(f"{where}: 'armed_body' must be text")
+    for label, text in (("body", raw["body"]), ("armed_body", armed_body or "")):
+        if len(text) > MAX_STATIC_CHARS:
+            raise DefinitionError(f"{where}: {label} is longer than {MAX_STATIC_CHARS} characters")
+        for index in _TRAP_LINK.findall(text):
+            if int(index) >= trap_count:
+                raise DefinitionError(f"{where}: {{trap:{index}}} needs a matching entry in 'traps'")
+    if _ARMED_LINK.search(raw["body"]):
+        raise DefinitionError(f"{where}: only 'armed_body' may link to {{armed_trap:N}}, or the trap would be advertised before it is live")
+    for index in _ARMED_LINK.findall(armed_body or ""):
+        if int(index) >= armed_count:
+            raise DefinitionError(f"{where}: {{armed_trap:{index}}} needs a matching entry in 'armed_traps'")
+    return Static(STATIC_TYPES[raw["type"]], raw["body"], armed_body)
 
 
 # --- helpers -----------------------------------------------------------------------------
