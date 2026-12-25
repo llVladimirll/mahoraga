@@ -67,7 +67,7 @@ services:
     security_opt:
       - no-new-privileges:true
 
-  # The dashboard: live attack monitoring (and, later, decoy configuration). Optional: start it with
+  # The dashboard: live attack monitoring and decoy configuration. Optional: start it with
   # `--profile dashboard` (or COMPOSE_PROFILES=...,dashboard in .env). It shows attack data and can
   # change the decoy, so it needs DASHBOARD_PASSWORD (at least 12 characters, no default) and is published
   # on 127.0.0.1 only. It reads the attack log through a read-only mount and shares a network only with

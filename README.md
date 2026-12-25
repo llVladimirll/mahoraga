@@ -6,8 +6,8 @@ is blocked next time.
 
 **Survive first, then learn to resist.**
 
-> **Status:** Phases 1 to 6 are built and tested: Gate, rules and memory, Exit Guard, Brain, Decoy and
-> Wheel. The Dashboard (7) and the optional kernel reflexes (8) are not started. This is a portfolio and
+> **Status:** Phases 1 to 7 are built and tested: Gate, rules and memory, Exit Guard, Brain, Decoy, Wheel
+> and Dashboard. The optional kernel reflexes (8) are not started. This is a portfolio and
 > learning project, run against a deliberately vulnerable lab app. Read [Known limitations](#known-limitations)
 > before trusting any number in this file.
 
@@ -33,7 +33,7 @@ Awareness (in the Gate): calm / alert / critical from recent hostile events -> s
 | 4 | Brain | normaliser (Eyes), pattern model, anomaly detector |
 | 5 | Decoy | fake-data honeypot described by a YAML definition; traps and honeytokens |
 | 6 | Wheel | learns rules and models from confirmed attackers; awareness levels |
-| 7 | Dashboard | in progress: login, live attack monitor, Wheel view and the decoy editor (YAML with a checker, form, preview, diff, versions); docs and final checks next |
+| 7 | Dashboard | login, live attack monitor, Wheel view, and a decoy editor (YAML with a checker, or a form) |
 | 8 | Kernel reflexes (eBPF) | not started, optional |
 
 ## Run the lab
@@ -46,7 +46,7 @@ docker compose up --build        # Gate + Juice Shop + Redis; open http://127.0.
 The optional parts are compose profiles, so the default lab stays small:
 
 ```
-COMPOSE_PROFILES=decoy,wheel     # in .env: starts the decoy and the Wheel
+COMPOSE_PROFILES=decoy,wheel,dashboard   # in .env: starts the decoy, the Wheel and the dashboard
 DECOY_MODE=on                    # in .env: unusual and uncertain requests go to the decoy
 ```
 
@@ -55,6 +55,7 @@ Things to know before you run it:
   to `127.0.0.1`, and Redis has no password and no published port; keep it that way.
 - On a Linux host, run `mkdir -p data/decoy && chown 10001 data data/decoy` once, so the Gate (uid 10001)
   can write its database and the per-install key.
+- The dashboard needs a password and a folder it may write to; see [Dashboard](#dashboard).
 - The Gate speaks plain HTTP. Put TLS termination in front of it for anything beyond the lab.
 - `python -m wheel.manage` (`list`, `remove`, `models`, `rollback`, `awareness`) inspects and undoes what
   the Wheel learned, for example `docker compose --profile wheel run --rm wheel python -m wheel.manage list`.
@@ -432,6 +433,59 @@ my own tests. A distributed attacker with four addresses can still push the fire
 is what the level exists to notice, but then the Brain is stricter and suspicious clients are rate-cut for
 a while. The tightening is bounded to 20% so a false alarm costs little.
 
+## Dashboard
+
+A web page for watching the firewall work and for editing the decoy. It is optional: the Gate, the decoy
+and the Wheel run the same without it.
+
+```
+DASHBOARD_PASSWORD=<at least 12 characters>      # in .env; there is no default, and it will not start without one
+COMPOSE_PROFILES=decoy,dashboard                 # in .env
+mkdir -p data/decoy-config                       # once; on a Linux host also: chown 10003 data/decoy-config
+docker compose up -d --build
+```
+
+Open `http://127.0.0.1:8090` and sign in. Run `docker compose up -d` again after changing `.env`;
+`docker compose restart` keeps the old values.
+
+**Monitor.** A live feed of what the Gate logged (new rows arrive within about a second), with
+counters, a chart of attacks over time, the current awareness level and filters. Click a row to see
+its details. Rows with hostile text in them are shown as plain text, never as markup.
+
+**Wheel.** A read-only view of what the Wheel did: its turns (with how many samples it kept and families it
+found), the instant rules it activated and the retrained models it promoted or refused. It cannot change any of it; use `wheel.manage` for that.
+
+**Decoy.** Edit the decoy's definition (see [Decoy](#decoy)) two ways:
+- **YAML:** a code editor that runs the server's own checker as you type. A problem is underlined on its line
+  and listed with a jump-to-line button, and Save stays disabled until the definition is valid.
+- **Form:** the common settings (app name, fallback, headers, traps, honeytokens and endpoints with a simple
+  response builder). Anything the form does not cover, such as shared tables, is kept untouched. Saving from
+  the form rewrites the YAML, so comments in it are lost.
+
+Both tabs offer a preview of an endpoint's fake response and a diff against the live version. Every save is a
+numbered version (the last 50 are kept, each with a note), and rolling back is one click and makes a new version.
+
+**How a save goes live.** The dashboard validates the definition and writes it to `data/decoy-config`. The
+decoy and the Gate check that folder every few seconds, switch to the new definition only if it fully
+validates, and keep the old one if it does not. No restart is needed; allow about 5 seconds. For those few
+seconds the Gate and the decoy can disagree about trap names. Delete the contents of `data/decoy-config`
+(`active.yaml`, `history.json`, `versions/`) to go back to the shipped definition.
+
+How it is locked down:
+- **Login.** One admin password. A wrong password five times in a row locks that client out for five minutes.
+  The session cookie is `HttpOnly` and `SameSite=Strict`, and every change needs a CSRF token. Set
+  `DASHBOARD_COOKIE_SECURE=true` once TLS is in front of it.
+- **Network.** Published on `127.0.0.1` only. It answers only to the host names in `DASHBOARD_ALLOWED_HOSTS`
+  (a defence against DNS rebinding), and shares a network only with Redis, so it has no route to the real app,
+  the Gate or the decoy.
+- **Files.** It reads the attack log through a read-only mount and may write only `data/decoy-config`. The
+  install key, the trained models and the training data are hidden from it by empty in-memory mounts.
+- **Page.** The content security policy allows no inline script or style and no outside resources, and the
+  front end is built into the image, so the running container has no Node and no source.
+
+Not built: user accounts, and a status line showing whether the decoy has loaded the newest version (the decoy
+has no route to Redis, so the dashboard cannot ask it). Check `docker compose logs decoy` if in doubt.
+
 ## Exit Guard
 
 Every response is scanned before it leaves the Gate. A response is replaced by a
@@ -503,10 +557,15 @@ to turn it off.
 - **Models are Python pickles.** Keep `data/models` private and writable only by the Wheel.
 - **This is a lab, not a hardened product.** There is no TLS, no authentication on `wheel.manage`
   (it needs Redis and `data/` access). The dashboard has one admin password and no user accounts.
+- **The dashboard is trusted with Redis and with the decoy.** Its code only reads Redis, but a compromised
+  dashboard could write to it, and anyone who signs in can change what the decoy serves. It receives only
+  the variables it needs, but the Gate and the Wheel receive the whole `.env`, including its password. A
+  published port needs a network with outbound access, so unlike the decoy it is not cut off from the internet.
+- **Dashboard sessions live in memory.** Restarting the container signs everyone out.
 
 ## Future work
 
-Planned in the build order: the Dashboard (phase 7) and optional eBPF kernel reflexes (phase 8).
+Planned in the build order: the optional eBPF kernel reflexes (phase 8).
 Ideas that need more evidence or design before building:
 - Train and calibrate on real labelled traffic or a public dataset, and keep unseen families held out.
 - Inspect WebSocket frames instead of refusing the upgrade.
@@ -515,6 +574,7 @@ Ideas that need more evidence or design before building:
 - Benchmark against open-appsec, CrowdSec and ModSecurity; "Beat Mahoraga" tests with slow, disguised
   and poisoning attacks.
 - A CI workflow for GitHub that runs the tests and builds the images.
+- Dashboard: user accounts, and a "decoy has loaded version N" indicator.
 
 Out of scope: host protection (file integrity, process monitoring, SSH guard) and a CVE watcher.
 Not planned, and never going to be: counter-attack ("hack-back"). It is illegal and wrong; defence stays
