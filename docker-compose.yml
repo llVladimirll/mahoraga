@@ -11,8 +11,10 @@ services:
       # Bound to localhost only: the lab must not be exposed to the network.
       - "127.0.0.1:${GATE_PORT:-8080}:8080"
     environment:
-      # Read-only: the decoy definition lists the trap paths the Gate watches for.
-      DECOY_DEFINITION: /app/definitions/juice-shop.yaml
+      # Read-only: the decoy definition lists the trap paths the Gate watches for. An edit saved in the
+      # dashboard (data/decoy-config/active.yaml, inside the ./data mount below) takes over without a restart.
+      DECOY_DEFINITION: /app/definitions/${DECOY_DEFINITION_FILE:-juice-shop.yaml}
+      DECOY_RUNTIME_DIR: /app/data/decoy-config
     volumes:
       - ./data:/app/data
       - ./decoy/definitions:/app/definitions:ro
@@ -48,9 +50,12 @@ services:
     environment:
       DECOY_DEFINITION: /app/definitions/${DECOY_DEFINITION_FILE:-juice-shop.yaml}
       DECOY_KEY_FILE: /app/secrets/install.key
+      DECOY_RUNTIME_DIR: /app/runtime
     volumes:
-      # Only these two, both read-only: the definition, and the install key (nothing else in data/).
+      # Only these three, all read-only: the shipped definition, the definition saved in the dashboard,
+      # and the install key (nothing else in data/).
       - ./decoy/definitions:/app/definitions:ro
+      - ./data/decoy-config:/app/runtime:ro
       - ./data/decoy:/app/secrets:ro
     depends_on:
       - gate         # the Gate creates the install key on first start

@@ -63,6 +63,8 @@ class Settings:
     # None disables trap and honeytoken watching (tests, or no decoy files at all).
     decoy_key_file: str | None = None
     decoy_definition: str | None = None
+    # Where the dashboard saves an edited definition (read here, never written). None: no hot reload.
+    decoy_runtime_dir: str | None = None
 
     def __post_init__(self) -> None:
         if self.decoy_mode not in DECOY_MODES:
@@ -118,4 +120,5 @@ class Settings:
             awareness_critical_rate_factor=float(os.environ.get("AWARENESS_CRITICAL_RATE_FACTOR", "0.25")),
             decoy_key_file=os.environ.get("DECOY_KEY_FILE", "data/decoy/install.key") or None,
             decoy_definition=os.environ.get("DECOY_DEFINITION", "decoy/definitions/juice-shop.yaml") or None,
+            decoy_runtime_dir=os.environ.get("DECOY_RUNTIME_DIR", "data/decoy-config") or None,
         )

@@ -12,8 +12,9 @@ from pathlib import Path
 from fastapi import FastAPI, Request, Response
 
 from decoy.backend import DecoyBackend, DecoyRequest
-from decoy.faker_backend import FakerDecoy
 from decoy.install import read_key
+from decoy.reloading import ReloadingDecoy
+from decoy.runtime import runtime_dir_from
 
 DEFAULT_DEFINITION = Path(__file__).parent / "definitions" / "juice-shop.yaml"
 DEFAULT_KEY_FILE = "/app/secrets/install.key"
@@ -29,7 +30,8 @@ def create_app(backend: DecoyBackend | None = None) -> FastAPI:
         definition = Path(os.environ.get("DECOY_DEFINITION", DEFAULT_DEFINITION))
         key = read_key(Path(os.environ.get("DECOY_KEY_FILE", DEFAULT_KEY_FILE)),
                        wait_seconds=float(os.environ.get("DECOY_KEY_WAIT_SECONDS", "60")))
-        backend = FakerDecoy.load(definition, key)
+        # DECOY_RUNTIME_DIR: where the dashboard saves edits (read-only here). Empty switches hot reload off.
+        backend = ReloadingDecoy(definition, runtime_dir_from(os.environ.get("DECOY_RUNTIME_DIR")), key)
     decoy = backend
 
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)

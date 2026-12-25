@@ -41,7 +41,8 @@ def load_watch(settings: Settings) -> DecoyWatch | None:
         return None
     try:
         definition = Path(settings.decoy_definition) if settings.decoy_definition else None
-        return DecoyWatch.load(definition, Path(settings.decoy_key_file))
+        runtime = Path(settings.decoy_runtime_dir) if settings.decoy_runtime_dir else None
+        return DecoyWatch.load(definition, Path(settings.decoy_key_file), runtime)
     except Exception:  # a decoy problem must never stop the firewall
         logging.getLogger("gate").exception("trap and honeytoken watching is off")
         return None

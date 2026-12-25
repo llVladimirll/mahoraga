@@ -73,9 +73,11 @@ def test_compose_keeps_the_decoy_off_every_network_but_its_own():
     assert "ports" not in services["decoy"]
 
 
-def test_the_decoy_mounts_only_its_definition_and_the_key_both_read_only():
+def test_the_decoy_mounts_only_its_definitions_and_the_key_all_read_only():
     mounts = compose()["decoy"]["volumes"]
-    assert sorted(mounts) == ["./data/decoy:/app/secrets:ro", "./decoy/definitions:/app/definitions:ro"]
+    assert sorted(mounts) == ["./data/decoy-config:/app/runtime:ro", "./data/decoy:/app/secrets:ro",
+                              "./decoy/definitions:/app/definitions:ro"]
+    assert compose()["decoy"]["environment"]["DECOY_RUNTIME_DIR"] == "/app/runtime"
 
 
 def test_the_decoy_is_locked_down():

@@ -39,6 +39,8 @@ MAX_FILE_BYTES = 256_000
 MAX_LIST_ITEMS = 500
 MAX_TABLE_ROWS = 500
 MAX_STATIC_CHARS = 20_000
+# Nested lists multiply (500 x 500 x 500), so an endpoint also has a cap on what one response may generate.
+MAX_VALUES_PER_RESPONSE = 20_000
 METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"})
 FALLBACKS = ("mimic", "404")
 STATIC_TYPES = {"html": "text/html; charset=utf-8", "text": "text/plain; charset=utf-8"}
@@ -250,14 +252,37 @@ def _parse_endpoint(
     scope = _Scope(params=frozenset(_PARAM.findall(raw["path"])), collections=collections, trap_count=trap_count)
     response = raw["response"]
     is_static = isinstance(response, dict) and response.get("type") in STATIC_TYPES
+    parsed = _parse_static(response, where, trap_count, armed_count) if is_static else _parse_node(response, where, scope)
+    if not is_static:
+        worst = worst_case_values(parsed, collections)
+        if worst > MAX_VALUES_PER_RESPONSE:
+            raise DefinitionError(f"{where}: one response could contain up to {worst:,} generated values "
+                                  f"(the limit is {MAX_VALUES_PER_RESPONSE:,}); lower a list count")
     return Endpoint(
         methods=frozenset(str(m).upper() for m in methods),
         pattern=_path_pattern(raw["path"]),
         path=raw["path"],
         status=status,
         headers=_headers(raw.get("headers"), where),
-        response=_parse_static(response, where, trap_count, armed_count) if is_static else _parse_node(response, where, scope),
+        response=parsed,
     )
+
+
+def worst_case_values(node: "Node | Static", collections: Mapping[str, "Collection"]) -> int:
+    """The most values one response could contain: every list at its upper count, every table in full."""
+    if isinstance(node, Obj):
+        return sum(worst_case_values(child, collections) for child in node.fields.values()) or 1
+    if isinstance(node, Items):
+        return max(1, node.high * worst_case_values(node.item, collections))
+    if isinstance(node, Table):
+        table = collections.get(node.name)
+        rows = table.count if table is not None else 1
+        rows = min(rows, node.limit) if node.limit is not None else rows
+        return max(1, rows * (len(table.fields) if table is not None else 1))
+    if isinstance(node, Row):
+        table = collections.get(node.name)
+        return len(table.fields) if table is not None else 1
+    return 1
 
 
 def _path_pattern(path: str) -> re.Pattern:
