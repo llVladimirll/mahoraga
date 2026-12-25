@@ -105,7 +105,7 @@ Model files are Python pickles: anyone who can write to `data/models` can run
 code in the Gate. Keep that folder private and never load models from untrusted
 sources.
 
-### Per-field profiles (built, not yet used by the Gate)
+### Two stages: a sensitive model, then a veto from per-field profiles
 
 A pattern model asks whether text resembles attack text. That has no good answer for `password reset help` or an
 administrator's password, because attack text and unusual normal text overlap. A profile asks something else:
@@ -138,11 +138,42 @@ python -m brain.profile show                                               # one
   `< > { } [ ] | \ $ = ^` in a text field that has never held them, or a value of the wrong kind. A secret field
   accepts anything a password can hold. A `$` before a digit is a price.
 - **What it cannot do alone.** A profile says whether a value is *shaped* like normal input, not whether it is
-  safe. On the development corpora (not the blind set), 66% of the odd-but-harmless inputs were normal-shaped,
-  against 10-18% of attacks (each payload tried in a search box and in a login email). But attacks written in ordinary punctuation, such as `; ls -la`, `/etc/passwd`,
-  `' OR ...` or a URL to an internal address, are normal-shaped. Fixed rules catch most of them today; a
-  profile must never overrule a pattern model without a second check, which is the next step. Until then the Gate
-  does not use profiles.
+  safe. Attacks written in ordinary punctuation, such as `; ls -la`, `/etc/passwd`, `' OR ...` or a URL to an
+  internal address, are normal-shaped. So a profile never overrules the model on its own.
+
+**The veto.** Stage one is the pattern model, which can be made more sensitive (a lower `BRAIN_BLOCK_THRESHOLD`)
+because stage two removes the extra false alarms. A flag is withdrawn only when **all** of these hold:
+
+1. a profile exists (`data/models/profile.json`) and `BRAIN_VETO` is not `off`;
+2. no fixed rule matched (rules run first and block outright);
+3. the score is below `BRAIN_CONFIDENT_THRESHOLD`: a confident flag always stands;
+4. the firewall is **Calm**: at Alert and Critical nothing is withdrawn;
+5. every field of the request is the kind of value its endpoint normally takes (an unknown endpoint, an unknown
+   field, a different method, a long value or an unusual character all stop the veto);
+6. the **danger signals** in `brain/guard.py` find nothing in any value.
+
+The danger signals are the safety net for the cases a shape check cannot see: SQL structure (`union select`,
+`select <columns> from`, a quote then `or 1`, a quote then `--`), a shell separator followed by a command, file and
+internal-address targets, script and event-handler markers, code-execution calls, and format-string or JWT
+payloads. They are deliberately looser than the fixed rules, because a signal only withholds a veto and never blocks
+anything. The price is that harmless text containing such a structure stays flagged: a Windows path, `path:
+/home/user/notes.txt`, or a phrase like `select name from users`. Each pattern is tested on its own for speed
+against 4,000-character hostile input; one pattern (a newline followed by `\s*`) was quadratic and is now bounded.
+
+A withdrawn flag is forwarded, **written down** as `brain:veto` / `vetoed` (shown as "Logged only" on the
+dashboard), and is not a strike, not decoyed and not a training sample. It is the one place you can see what the
+veto let through.
+
+```
+python -m scripts.journeys --target http://127.0.0.1:3999 --visitors 300   # record scripted shoppers (your own lab only)
+python -m brain.profile build                                              # learn the profile -> data/models/profile.json
+# in .env:  BRAIN_BLOCK_THRESHOLD=0.10    then:  docker compose up -d gate
+```
+
+The Gate picks up a new `profile.json` without a restart (`MODEL_RELOAD_SECONDS`). `0.10` is what suited the models
+I trained on my development corpora. The saved threshold moved between 0.17 and 0.32 across retrains, so choose
+yours with `python -m scripts.evaluate_gate --sweep`, which prints each threshold with the veto active. Keep
+`BRAIN_MODE=shadow` while you look at the `vetoed` rows.
 
 ### Evaluation
 
@@ -174,6 +205,45 @@ saved threshold moved from 0.13 to about 0.22. The price shows in two places: un
 `/wp-login.php` as attacks (3 of 39 recon probes, down from 9). Plain paths with no query or body are not
 inspected by the anomaly detector, so those probes only ever had the pattern model, and fixed rules
 for sensitive paths are the proper answer to them.
+
+**The blind set.** `scripts/blind_corpus.py` holds 110 attack requests from 12 families that have no rule and no
+training data (OGNL, Velocity/FreeMarker, Shellshock, LaTeX, server-side JavaScript, CSS and Markdown injection,
+argument injection, SMTP injection, regex denial of service, path normalisation, mass assignment), 242 harmless
+inputs and 16 logins. It is frozen by a hash that a test checks, was written before the second stage existed, and
+is measured once per design (`python -m scripts.evaluate_blind`). Nothing was tuned against it.
+
+| configuration | attacks stopped (of 110) | harmless requests flagged (of 258) |
+|---|---|---|
+| first models, saved threshold | 92 (84%) | 11 (4.3%) |
+| current models, saved threshold (about 0.22) | 66 (60%) | 7 (2.7%) |
+| current models, threshold 0.13 | 83 (75%) | 10 (3.9%) |
+| current models, threshold 0.10, no profile | 91 (83%) | 14 (5.4%) |
+| **current models, threshold 0.10, with the veto** | **87 (79%)** | **5 (1.9%)** |
+
+The veto does what it was built for: at the same threshold it removes 9 of the 14 false alarms (64%) and
+costs 4 of the 91 detections. Against the current models at their saved threshold it catches 79% instead of 60%
+and flags fewer harmless requests (1.9% instead of 2.7%).
+
+How to read it:
+- **It is not zero.** Five harmless requests are still flagged. Two are one URL (`http://localhost:3000/#/search`,
+  once in a search and once in a comment) stopped by a **fixed** SSRF rule, not the model, because a developer's
+  localhost link looks like an SSRF probe. One is `unusual`, which is forwarded or decoyed and never blocked.
+  Two are the pattern model on `{}` and `regex for names: ^[a-zA-Z ]+$`. So in `enforce` mode four would be blocked.
+- **The four attacks the veto let through** are written in plain punctuation: `#evaluate("1+1")`, `-exec id ;`,
+  `EHLO attacker.test` and `/;/admin`. No danger signal describes them. A fifth of the attacks (19) are missed
+  outright, mostly regex denial of service, server-side JavaScript and OGNL.
+- **"Blind" means not tuned on, not written by a stranger.** I wrote these sets, I know how my generator writes
+  things, and the threshold of 0.10 was chosen on the development corpora above. A different author would
+  probably have written harder attacks and stranger harmless text.
+- **258 harmless requests is a small sample.** One request is 0.4 points, so differences of a few requests
+  between rows are not meaningful. This is one run on one trained model.
+- **The profile describes scripted shoppers** I wrote for Juice Shop, not real users.
+- **A leak I caught, and what it changed.** The first run of the last row used a guard that contained three SMTP
+  command markers (`rcpt to`, `mail from`, `bcc`) which I had added because I knew the blind set had an SMTP
+  family. I found them by comparing every word in the guard with the blind set, removed them, and measured the
+  clean guard once. The result was identical (87 of 110, 5 of 258), so the markers changed nothing, but the number
+  reported is the clean one. `tests/test_guard.py` now repeats that comparison, so a blind-only word in the guard
+  fails the build.
 
 How to read this:
 - The "added families" row is high because I wrote rules and training data for those families
@@ -566,6 +636,9 @@ to turn it off.
 - **Deeply nested JSON** (thousands of levels) is inspected as plain text. It used to crash the request with a 500.
 
 **Detection**
+- **The veto trusts a profile of scripted visitors.** A value that fits the profile and sets off no danger signal is
+  withdrawn from the model's flag, so an attack that looks like ordinary input and uses no known structure gets through
+  (4 of 110 blind attacks did). The danger signals are patterns I wrote, so they inherit my blind spots.
 - **The Brain misses things.** On my own hand-written payloads it catches 98% of the known families
   and 100% of the ones I later added rules and training data for, but only about 40% of families it has never seen (no rules, no training data).
   Those numbers come from a small corpus I wrote after seeing the failures, so treat them as

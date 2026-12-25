@@ -35,6 +35,7 @@ class Settings:
     # An attack scoring at or above this is "confident": blocked, never sent to the decoy.
     # Below it (but above the block threshold) is "uncertain": the decoy takes it, if enabled.
     brain_confident_threshold: float = 0.9
+    brain_veto: bool = True  # let the profile stage withdraw uncertain flags (needs data/models/profile.json)
     # Largest request body the Gate reads and inspects. Scanning costs CPU on the one event loop, so an
     # unbounded body lets a few requests stall everyone. Larger bodies get a 413 and are never buffered.
     max_body_bytes: int = 262_144
@@ -102,6 +103,7 @@ class Settings:
             brain_block_threshold=_optional_float("BRAIN_BLOCK_THRESHOLD"),
             brain_anomaly_threshold=_optional_float("BRAIN_ANOMALY_THRESHOLD"),
             brain_confident_threshold=float(os.environ.get("BRAIN_CONFIDENT_THRESHOLD", "0.9")),
+            brain_veto=os.environ.get("BRAIN_VETO", "on").strip().lower() not in ("off", "false", "0", "no"),
             max_body_bytes=int(os.environ.get("MAX_BODY_BYTES", "262144")),
             exit_guard_enabled=os.environ.get("EXIT_GUARD_ENABLED", "true").lower() == "true",
             exit_guard_max_bytes=int(os.environ.get("EXIT_GUARD_MAX_BYTES", "2000000")),

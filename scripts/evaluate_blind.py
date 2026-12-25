@@ -49,7 +49,7 @@ def main() -> None:
     flagged = {"rule", "brain", "unusual"}
     print(table("Blind harmless requests and logins", summarise(harmless)))
     print()
-    print(listing("Blind attacks not stopped", attacks, {"missed"}))
+    print(listing("Blind attacks not stopped", attacks, {"missed", "vetoed"}))
     print()
     print(listing("Harmless requests that were flagged (false positives)", harmless, flagged))
 

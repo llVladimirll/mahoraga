@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import time
+from functools import partial
 from dataclasses import dataclass
 
 from redis.exceptions import RedisError
@@ -214,6 +215,11 @@ class Firewall:
         attack, forwarded and flagged ``unusual`` otherwise.
         """
         assessment = await self._assess(request)
+        if assessment is not None and assessment.vetoed:
+            # The model flagged it; the profile stage found every field ordinary and no danger signal. Forwarded,
+            # but written down: this is the one place an operator can see what the veto let through.
+            await self._record(*request.head, "brain:veto", "vetoed", assessment.score, "normal", assessment.anomaly)
+            return None
         if assessment is None or assessment.verdict == "normal":
             return None
 
@@ -262,7 +268,11 @@ class Firewall:
             return None
         try:
             return await asyncio.to_thread(
-                self._brain.assess, request.path, request.query, request.text, request.posture.block_factor
+                partial(
+                    self._brain.assess, request.path, request.query, request.text, request.posture.block_factor,
+                    method=request.method if self._s.brain_veto else None,
+                    confident=self._s.brain_confident_threshold,
+                )
             )
         except Exception:  # a model fault must never stop traffic
             log.exception("brain failed; request allowed")

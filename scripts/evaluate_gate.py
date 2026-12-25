@@ -54,6 +54,8 @@ def classify(status: int, rows: list[sqlite3.Row]) -> str:
         return "brain"
     if any(r["action"] == "unusual" for r in rows):
         return "unusual"
+    if any(r["action"] == "vetoed" for r in rows):
+        return "vetoed"  # the pattern model flagged it and the profile stage withdrew the flag
     return "missed"
 
 
@@ -82,11 +84,11 @@ def summarise(results: list[tuple[str, str, str]]) -> dict[str, Counter]:
 
 
 def table(title: str, groups: dict[str, Counter]) -> str:
-    lines = [f"### {title}", "", "| group | requests | fixed rules | Brain only | unusual only | missed |", "|---|---|---|---|---|---|"]
+    lines = [f"### {title}", "", "| group | requests | fixed rules | Brain only | unusual only | vetoed | missed |", "|---|---|---|---|---|---|---|"]
     for name in sorted(groups, key=lambda g: (g == "ALL", g)):
         c, n = groups[name], sum(groups[name].values())
         pct = lambda key: f"{c[key]} ({c[key] / n:.0%})"
-        lines.append(f"| {name} | {n} | {pct('rule')} | {pct('brain')} | {pct('unusual')} | {pct('missed')} |")
+        lines.append(f"| {name} | {n} | {pct('rule')} | {pct('brain')} | {pct('unusual')} | {pct('vetoed')} | {pct('missed')} |")
     return "\n".join(lines)
 
 
@@ -106,8 +108,8 @@ def sweep(model_dir: Path, attacks, normal, odd, thresholds: list[float | None])
         cells = []
         for requests in (attacks["known"], attacks["added"], attacks["unseen"], normal, odd):
             hits = 0
-            for _, _, path, query, body in requests:
-                hits += bool(match_request(path, query, body_parts(body))) or brain.assess(path, query, body).verdict == "attack"
+            for _, method, path, query, body in requests:
+                hits += bool(match_request(path, query, body_parts(body))) or brain.assess(path, query, body, method=method).verdict == "attack"
             cells.append(f"{hits}/{len(requests)} ({hits / len(requests):.0%})")
         lines.append(f"| {label} | " + " | ".join(cells) + " |")
     return "\n".join(lines)

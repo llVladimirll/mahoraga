@@ -6,6 +6,11 @@
 
 Models are loaded from ``data/models`` (never committed). With no usable model
 files the Brain simply reports ``normal`` and the fixed rules do the work.
+
+A second stage can overrule the pattern model. When ``data/models/profile.json`` exists (learned from scripted
+shop visitors, see ``brain.profile``), a flag in the uncertain band is withdrawn if every field of the request
+looks like what that field normally holds AND the danger signals in ``brain.guard`` find nothing. The first
+stage can then stay sensitive (it catches more unseen attacks) while the second removes the false alarms.
 """
 
 import logging
@@ -17,6 +22,8 @@ from typing import Any, Literal
 import joblib
 
 from brain.eyes import request_features, request_text
+from brain.guard import request_danger
+from brain.profile import Profile
 
 log = logging.getLogger("gate.brain")
 
@@ -33,11 +40,14 @@ class Assessment:
     verdict: Verdict
     score: float | None = None  # pattern model: probability of attack
     anomaly: float | None = None  # anomaly detector: higher = more unusual
+    vetoed: bool = False  # the pattern model flagged it, and the profile stage withdrew the flag
 
 
+DEFAULT_CONFIDENT = 0.9  # a pattern score at or above this is never withdrawn (the Gate passes its own setting)
 MIN_TIGHTENING = 0.8  # thresholds are never lowered below this share of their normal value
 CURRENT = "current"  # a version folder (or link to one) the Wheel promoted models into
 KINDS = ("tfidf-logreg", "random-forest")
+PROFILE_FILE = "profile.json"
 
 
 @dataclass(frozen=True)
@@ -48,6 +58,7 @@ class _Models:
     anomaly: dict[str, Any] | None = None
     block: float | None = None
     unusual: float | None = None
+    profile: Profile | None = None
 
 
 def models_folder(model_dir: str | Path) -> Path:
@@ -72,12 +83,15 @@ class Brain:
         self._source: Path | None = None  # set by load(), so reload_if_changed() knows where to look
         self._signature: tuple | None = None
 
-    def _snapshot(self, pattern: dict[str, Any] | None, anomaly: dict[str, Any] | None) -> _Models:
+    def _snapshot(
+        self, pattern: dict[str, Any] | None, anomaly: dict[str, Any] | None, profile: Profile | None = None
+    ) -> _Models:
         block, unusual = self._overrides
         return _Models(
             pattern, anomaly,
             block if block is not None else (pattern or {}).get("block_threshold"),
             unusual if unusual is not None else (anomaly or {}).get("threshold"),
+            profile,
         )
 
     @classmethod
@@ -88,9 +102,21 @@ class Brain:
         brain = cls(None, None, block_threshold, anomaly_threshold)
         brain._source = Path(model_dir)
         pattern, anomaly = cls._read(models_folder(model_dir))
-        brain._models = brain._snapshot(pattern, anomaly)
+        brain._models = brain._snapshot(pattern, anomaly, cls._read_profile(model_dir))
         brain._signature = cls._signature_of(model_dir)
         return brain
+
+    @staticmethod
+    def _read_profile(model_dir: str | Path) -> Profile | None:
+        """The per-field profile next to the models, or None. A missing or unreadable one only turns the veto off."""
+        path = Path(model_dir) / PROFILE_FILE
+        if not path.exists():
+            return None
+        try:
+            return Profile.load(path)
+        except Exception as error:  # a bad profile must never stop the Gate
+            log.warning("could not load %s (%s); the veto stays off", path.name, error)
+            return None
 
     @classmethod
     def _read(cls, folder: Path) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
@@ -110,9 +136,9 @@ class Brain:
         """Identifies the model files in use: which folder, and each file's modification time and size."""
         folder = models_folder(model_dir)
         parts: list[Any] = [str(folder.resolve())]
-        for name in ("pattern.joblib", "anomaly.joblib"):
+        for path in (folder / "pattern.joblib", folder / "anomaly.joblib", Path(model_dir) / PROFILE_FILE):
             try:
-                stat = (folder / name).stat()
+                stat = path.stat()
                 parts.append((stat.st_mtime_ns, stat.st_size))
             except OSError:
                 parts.append(None)
@@ -136,7 +162,8 @@ class Brain:
             log.warning("the new pattern model is unusable; keeping the one in use")
             self._signature = signature  # do not retry the same broken files on every check
             return False
-        self._models = self._snapshot(pattern, anomaly if anomaly is not None else current.anomaly)
+        self._models = self._snapshot(pattern, anomaly if anomaly is not None else current.anomaly,
+                                      self._read_profile(self._source))
         self._signature = signature
         log.info("brain reloaded: new models in use")
         return True
@@ -158,17 +185,24 @@ class Brain:
     def loaded(self) -> bool:
         return self._models.pattern is not None or self._models.anomaly is not None
 
-    def assess(self, path: str, query: str, body: str, tighten: float = 1.0) -> Assessment:
+    def assess(
+        self, path: str, query: str, body: str, tighten: float = 1.0, *,
+        method: str | None = None, confident: float = DEFAULT_CONFIDENT,
+    ) -> Assessment:
         """Score a request. ``tighten`` below 1 lowers both thresholds (the firewall is on alert).
 
         It is clamped to [MIN_TIGHTENING, 1]: raising the alarm can make the Brain somewhat
         stricter, never wildly so, and never more lenient than normal.
+
+        Pass ``method`` to allow the profile stage to withdraw an uncertain flag (see ``_vetoed``).
         """
         models = self._models  # one snapshot for the whole call, even if a reload happens meanwhile
         tighten = min(1.0, max(MIN_TIGHTENING, tighten))
         parts = (path[:MAX_PART_CHARS], query[:MAX_PART_CHARS], body[:MAX_PART_CHARS])
         score = self._score_pattern(models, parts)
         if score is not None and models.block is not None and score >= models.block * tighten:
+            if self._vetoed(models, method, path, query, body, score, tighten, confident):
+                return Assessment("normal", score, vetoed=True)
             return Assessment("attack", score)
         if not query and not body and PLAIN_PATH.match(path):
             return Assessment("normal", score)  # too little input to be "unusual"
@@ -176,6 +210,29 @@ class Brain:
         if anomaly is not None and models.unusual is not None and anomaly >= models.unusual * tighten:
             return Assessment("unusual", score, anomaly)
         return Assessment("normal", score, anomaly)
+
+    @staticmethod
+    def _vetoed(
+        models: _Models, method: str | None, path: str, query: str, body: str,
+        score: float, tighten: float, confident: float,
+    ) -> bool:
+        """May the profile stage withdraw this flag? Only when every one of these holds:
+
+        * there is a profile, and the caller said which method this was
+        * the firewall is calm (on alert nothing is withdrawn)
+        * the pattern model is not confident (a confident flag always stands)
+        * every field of the request is the kind of value its endpoint normally takes
+        * the danger signals find nothing in it
+        """
+        if models.profile is None or method is None or tighten < 1.0 or score >= confident:
+            return False
+        try:
+            if not models.profile.check(method, path, query, body).normal_shaped:
+                return False
+            return not request_danger(path, query, body)
+        except Exception:  # whatever goes wrong, the flag stands
+            log.exception("profile check failed; the flag stands")
+            return False
 
     @staticmethod
     def _score_pattern(models: _Models, parts: tuple[str, str, str]) -> float | None:
