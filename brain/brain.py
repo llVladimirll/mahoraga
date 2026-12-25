@@ -35,6 +35,27 @@ class Assessment:
     anomaly: float | None = None  # anomaly detector: higher = more unusual
 
 
+CURRENT = "current"  # a version folder (or link to one) the Wheel promoted models into
+KINDS = ("tfidf-logreg", "random-forest")
+
+
+@dataclass(frozen=True)
+class _Models:
+    """Everything the Brain scores with. Replaced as a whole, so a swap is never half done."""
+
+    pattern: dict[str, Any] | None = None
+    anomaly: dict[str, Any] | None = None
+    block: float | None = None
+    unusual: float | None = None
+
+
+def models_folder(model_dir: str | Path) -> Path:
+    """The folder models are read from: ``<model_dir>/current`` once the Wheel has promoted one, else ``model_dir``."""
+    folder = Path(model_dir)
+    promoted = folder / CURRENT
+    return promoted if (promoted / "pattern.joblib").exists() else folder
+
+
 class Brain:
     """Scores requests with a pattern model and an anomaly detector."""
 
@@ -45,27 +66,79 @@ class Brain:
         block_threshold: float | None = None,
         anomaly_threshold: float | None = None,
     ) -> None:
-        self._pattern = pattern
-        self._anomaly = anomaly
-        self._block = block_threshold if block_threshold is not None else (pattern or {}).get("block_threshold")
-        self._unusual = anomaly_threshold if anomaly_threshold is not None else (anomaly or {}).get("threshold")
+        self._overrides = (block_threshold, anomaly_threshold)
+        self._models = self._snapshot(pattern, anomaly)
+        self._source: Path | None = None  # set by load(), so reload_if_changed() knows where to look
+        self._signature: tuple | None = None
+
+    def _snapshot(self, pattern: dict[str, Any] | None, anomaly: dict[str, Any] | None) -> _Models:
+        block, unusual = self._overrides
+        return _Models(
+            pattern, anomaly,
+            block if block is not None else (pattern or {}).get("block_threshold"),
+            unusual if unusual is not None else (anomaly or {}).get("threshold"),
+        )
 
     @classmethod
     def load(
         cls, model_dir: str | Path, block_threshold: float | None = None, anomaly_threshold: float | None = None
     ) -> "Brain":
         """Load models from ``model_dir``; anything missing or unreadable is skipped."""
-        folder = Path(model_dir)
+        brain = cls(None, None, block_threshold, anomaly_threshold)
+        brain._source = Path(model_dir)
+        pattern, anomaly = cls._read(models_folder(model_dir))
+        brain._models = brain._snapshot(pattern, anomaly)
+        brain._signature = cls._signature_of(model_dir)
+        return brain
+
+    @classmethod
+    def _read(cls, folder: Path) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
         pattern = cls._load_bundle(folder / "pattern.joblib", required=("kind", "model", "block_threshold"))
         anomaly = cls._load_bundle(folder / "anomaly.joblib", required=("model", "threshold"))
-        if pattern and pattern["kind"] not in ("tfidf-logreg", "random-forest"):
+        if pattern and pattern["kind"] not in KINDS:
             log.warning("unknown pattern model kind %r; ignoring it", pattern["kind"])
             pattern = None
         if pattern is None and anomaly is None:
             log.warning("no usable models in %s; running on fixed rules only", folder)
         else:
-            log.info("brain loaded (pattern=%s, anomaly=%s)", pattern and pattern["kind"], anomaly is not None)
-        return cls(pattern, anomaly, block_threshold, anomaly_threshold)
+            log.info("brain loaded from %s (pattern=%s, anomaly=%s)", folder, pattern and pattern["kind"], anomaly is not None)
+        return pattern, anomaly
+
+    @staticmethod
+    def _signature_of(model_dir: str | Path) -> tuple:
+        """Identifies the model files in use: which folder, and each file's modification time and size."""
+        folder = models_folder(model_dir)
+        parts: list[Any] = [str(folder.resolve())]
+        for name in ("pattern.joblib", "anomaly.joblib"):
+            try:
+                stat = (folder / name).stat()
+                parts.append((stat.st_mtime_ns, stat.st_size))
+            except OSError:
+                parts.append(None)
+        return tuple(parts)
+
+    def reload_if_changed(self) -> bool:
+        """Pick up newly promoted models. Returns True if the models in use were replaced.
+
+        A new pattern model that cannot be read never replaces a working one: the Wheel
+        writes whole versions and then switches to them, so a half-written file is not expected,
+        but a broken one must not take the model away.
+        """
+        if self._source is None:
+            return False
+        signature = self._signature_of(self._source)
+        if signature == self._signature:
+            return False
+        pattern, anomaly = self._read(models_folder(self._source))
+        current = self._models
+        if pattern is None and current.pattern is not None:
+            log.warning("the new pattern model is unusable; keeping the one in use")
+            self._signature = signature  # do not retry the same broken files on every check
+            return False
+        self._models = self._snapshot(pattern, anomaly if anomaly is not None else current.anomaly)
+        self._signature = signature
+        log.info("brain reloaded: new models in use")
+        return True
 
     @staticmethod
     def _load_bundle(path: Path, required: tuple[str, ...]) -> dict[str, Any] | None:
@@ -82,29 +155,32 @@ class Brain:
 
     @property
     def loaded(self) -> bool:
-        return self._pattern is not None or self._anomaly is not None
+        return self._models.pattern is not None or self._models.anomaly is not None
 
     def assess(self, path: str, query: str, body: str) -> Assessment:
+        models = self._models  # one snapshot for the whole call, even if a reload happens meanwhile
         parts = (path[:MAX_PART_CHARS], query[:MAX_PART_CHARS], body[:MAX_PART_CHARS])
-        score = self._score_pattern(parts)
-        if score is not None and self._block is not None and score >= self._block:
+        score = self._score_pattern(models, parts)
+        if score is not None and models.block is not None and score >= models.block:
             return Assessment("attack", score)
         if not query and not body and PLAIN_PATH.match(path):
             return Assessment("normal", score)  # too little input to be "unusual"
-        anomaly = self._score_anomaly(parts)
-        if anomaly is not None and self._unusual is not None and anomaly >= self._unusual:
+        anomaly = self._score_anomaly(models, parts)
+        if anomaly is not None and models.unusual is not None and anomaly >= models.unusual:
             return Assessment("unusual", score, anomaly)
         return Assessment("normal", score, anomaly)
 
-    def _score_pattern(self, parts: tuple[str, str, str]) -> float | None:
-        if self._pattern is None:
+    @staticmethod
+    def _score_pattern(models: _Models, parts: tuple[str, str, str]) -> float | None:
+        if models.pattern is None:
             return None
-        model = self._pattern["model"]
-        if self._pattern["kind"] == "tfidf-logreg":
+        model = models.pattern["model"]
+        if models.pattern["kind"] == "tfidf-logreg":
             return float(model.predict_proba([request_text(*parts)])[0, 1])
         return float(model.predict_proba([request_features(*parts)])[0, 1])
 
-    def _score_anomaly(self, parts: tuple[str, str, str]) -> float | None:
-        if self._anomaly is None:
+    @staticmethod
+    def _score_anomaly(models: _Models, parts: tuple[str, str, str]) -> float | None:
+        if models.anomaly is None:
             return None
-        return float(-self._anomaly["model"].score_samples([request_features(*parts)])[0])
+        return float(-models.anomaly["model"].score_samples([request_features(*parts)])[0])

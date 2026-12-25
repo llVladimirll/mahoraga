@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass
 
 from redis.exceptions import RedisError
@@ -53,6 +54,8 @@ class Firewall:
         self._watch = watch
         self._samples = samples
         self._learned = learned
+        self._reload_checked = time.monotonic()
+        self._reloading = False
         # Routing to the decoy needs the install key (for session ids), so no watch means no decoy.
         self._decoy_on = settings.decoy_mode == "on" and watch is not None
         if settings.decoy_mode == "on" and watch is None:
@@ -199,8 +202,23 @@ class Firewall:
             await self._record(*request.head, "brain:anomaly", "unusual", assessment.score, "unusual", assessment.anomaly)
         return None
 
+    async def _maybe_reload_models(self) -> None:
+        """Every ``model_reload_seconds``, pick up a model the Wheel promoted. Never blocks or breaks a request."""
+        interval = self._s.model_reload_seconds
+        if interval <= 0 or self._reloading or time.monotonic() - self._reload_checked < interval:
+            return
+        self._reloading = True  # one reload at a time; other requests carry on with the models in use
+        self._reload_checked = time.monotonic()
+        try:
+            await asyncio.to_thread(self._brain.reload_if_changed)
+        except Exception:
+            log.exception("could not check for new models; keeping the ones in use")
+        finally:
+            self._reloading = False
+
     async def _assess(self, request: "_Request"):
         """The Brain's assessment, or None if there are no models or the Brain failed."""
+        await self._maybe_reload_models()
         if not self._brain.loaded:
             return None
         try:
