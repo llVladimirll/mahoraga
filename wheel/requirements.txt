@@ -1,0 +1,7 @@
+# Training runs here, not in the Gate, so the Gate image stays lean.
+scikit-learn==1.6.1
+numpy==2.2.1
+pandas==2.2.3
+joblib==1.4.2
+Faker==33.1.0
+APScheduler==3.11.0

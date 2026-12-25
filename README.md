@@ -208,6 +208,48 @@ Scrubbing is best effort on free text, so treat `data/` as private.
 On a Linux VM run `mkdir -p data/decoy && chown 10001 data data/decoy` once, like the `data`
 folder, so the Gate can write the key.
 
+## Wheel
+
+The Wheel is how Mahoraga learns. It runs in its own container, on a schedule, outside the request
+path: a slow or crashing turn cannot affect traffic. It is optional (`docker compose --profile wheel up`,
+or `COMPOSE_PROFILES=decoy,wheel` in `.env`), reads the attack log and the decoy's samples, and
+writes only its own results into `data/`. It has no published port and no access to the decoy.
+
+Status: **turn 1 is built**: it decides what the Wheel may learn from, and logs each turn.
+Grouping attacks into families, instant mini-rules, retraining with a promotion exam, awareness
+levels and traps come next.
+
+### What it may learn from
+
+The decoy sees real attackers and real users the models misjudged. Learning from the second group
+would teach the firewall to block innocent people, and an attacker could try to feed it samples on
+purpose. So the Wheel learns **only from confirmed sessions**, where something other than the
+models' own opinion showed hostile intent:
+
+| Evidence | Why it is trusted |
+|---|---|
+| a **trap path** hit, or a **honeytoken** used | both exist only inside the decoy, and the trap names are random per install, so a real user cannot stumble on one |
+| `WHEEL_MIN_RULE_HITS` (default 3) **blocked attacks** from fixed rules, or from the pattern model at or above `BRAIN_CONFIDENT_THRESHOLD` | one alone is not enough: a single false positive must not turn a real user into a training example |
+
+Never evidence: rate limiting, Exit Guard, decoy routing itself, and the Wheel's own mini-rules
+(otherwise a bad rule would confirm its own victims and reinforce itself).
+
+**Evidence vouches only for its own visit.** A session id is derived from the client address, so
+behind a shared address (a NAT, an office, a proxy) one session can be many people. A sample is
+learned only if it falls within `WHEEL_VISIT_MINUTES` (default 30) of a confirming signal, so a trap
+hit today says nothing about a stranger who shared the address last week. (Two people on the same
+address at the same moment still cannot be told apart; that is a known limit.)
+
+Even then the input is bounded: only the last `WHEEL_WINDOW_DAYS` (default 7)
+count, duplicates are dropped (after decoding, so an encoded copy is the same sample), one session
+can contribute at most `WHEEL_SESSION_CAP` samples (50), and one turn at most `WHEEL_MAX_SAMPLES`
+(2000, newest first). A session is identified only by the opaque id that the Gate stores next to
+each attack row, so the Wheel never needs the install key or any client address.
+
+Each turn is a row in the `wheel_turns` table (status, what it saw, what it kept), and a failed
+turn is recorded and reported, never silent. Run one turn by hand with
+`docker compose run --rm wheel python -m wheel.run`.
+
 ## Exit Guard
 
 Every response is scanned before it leaves the Gate. A response is replaced by a

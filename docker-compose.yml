@@ -59,6 +59,31 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  # The Wheel: learns from what the decoy caught. Optional and never in the request path, so
+  # a slow or crashing turn cannot affect traffic. It reads the attack log, writes its own
+  # results into data/, and has no published port. Start it with `--profile wheel`
+  # (or COMPOSE_PROFILES=decoy,wheel in .env).
+  wheel:
+    profiles: ["wheel"]
+    image: ${WHEEL_IMAGE:-mahoraga-wheel:local}
+    build:
+      context: .
+      dockerfile: wheel/Dockerfile
+    env_file: .env
+    environment:
+      SQLITE_PATH: /app/data/mahoraga.db
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      - gate         # the Gate creates and upgrades the database
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
 networks:
   # internal: containers on it cannot reach the internet or any other network.
   decoy-net:
