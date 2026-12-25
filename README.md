@@ -6,21 +6,63 @@ is blocked next time.
 
 **Survive first, then learn to resist.**
 
-> Status: work in progress. Phase 1 (Gate: reverse proxy + logging) in development.
+> **Status:** Phases 1 to 6 are built and tested: Gate, rules and memory, Exit Guard, Brain, Decoy and
+> Wheel. The Dashboard (7) and the optional kernel reflexes (8) are not started. This is a portfolio and
+> learning project, run against a deliberately vulnerable lab app. Read [Known limitations](#known-limitations)
+> before trusting any number in this file.
 
-## Run the lab (Phase 1)
+## How it works
+
+```
+client -> Gate: bans, rate limit, trap and honeytoken check, fixed + learned rules, Brain
+            |
+            +-- attack -------------------> 403
+            +-- unusual or uncertain -----> decoy (fake data) ---+
+            +-- normal -------------------> real app ------------+--> Exit Guard --> client
+
+Wheel (separate container, on a schedule): confirmed attackers' samples -> attack families -> instant
+expiring rules, plus retraining that is promoted only if it passes an exam -> the Gate hot-loads both.
+Awareness (in the Gate): calm / alert / critical from recent hostile events -> stricter Brain, extra traps.
+```
+
+| Phase | Part | What it does |
+|---|---|---|
+| 1 | Gate | reverse proxy that forwards, logs and returns 403/429/502 |
+| 2 | Rules + Memory | rate limit, bans, keyword rules (Redis); attack log (SQLite) |
+| 3 | Exit Guard | blocks responses that leak bulk rows, emails, hashes, card numbers or are oversized |
+| 4 | Brain | normaliser (Eyes), pattern model, anomaly detector |
+| 5 | Decoy | fake-data honeypot described by a YAML definition; traps and honeytokens |
+| 6 | Wheel | learns rules and models from confirmed attackers; awareness levels |
+| 7 | Dashboard | not started |
+| 8 | Kernel reflexes (eBPF) | not started, optional |
+
+## Run the lab
 
 ```
 cp .env.example .env
-docker compose up --build
+docker compose up --build        # Gate + Juice Shop + Redis; open http://127.0.0.1:8080
 ```
 
-Then open http://127.0.0.1:8080 — traffic flows Gate → Juice Shop.
+The optional parts are compose profiles, so the default lab stays small:
+
+```
+COMPOSE_PROFILES=decoy,wheel     # in .env: starts the decoy and the Wheel
+DECOY_MODE=on                    # in .env: unusual and uncertain requests go to the decoy
+```
+
+Things to know before you run it:
+- Keep it on a local or host-only network and attack only your own containers. The Gate port is bound
+  to `127.0.0.1`, and Redis has no password and no published port; keep it that way.
+- On a Linux host, run `mkdir -p data/decoy && chown 10001 data data/decoy` once, so the Gate (uid 10001)
+  can write its database and the per-install key.
+- The Gate speaks plain HTTP. Put TLS termination in front of it for anything beyond the lab.
+- `python -m wheel.manage` (`list`, `remove`, `models`, `rollback`, `awareness`) inspects and undoes what
+  the Wheel learned, for example `docker compose --profile wheel run --rm wheel python -m wheel.manage list`.
 
 ## Tests
 
 ```
-pip install -r gate/requirements.txt -r brain/requirements-train.txt
+pip install -r gate/requirements.txt -r brain/requirements-train.txt -r wheel/requirements.txt
 pytest
 ```
 
@@ -51,7 +93,7 @@ fixed rules only.
 | Verdict | Meaning | What happens |
 |---|---|---|
 | attack | the pattern model is confident | `BRAIN_MODE=shadow` (default): logged only. `enforce`: blocked with 403 and counted as a strike |
-| unusual | unlike normal traffic (anomaly detector) | logged and forwarded (the decoy will take these in a later phase) |
+| unusual | unlike normal traffic (anomaly detector) | logged and forwarded; with `DECOY_MODE=on` sent to the decoy instead |
 | normal | neither | forwarded, nothing logged |
 
 Start in `shadow`, review `brain:*` rows in the attack log, then switch to
@@ -215,9 +257,10 @@ path: a slow or crashing turn cannot affect traffic. It is optional (`docker com
 or `COMPOSE_PROFILES=decoy,wheel` in `.env`), reads the attack log and the decoy's samples, and
 writes only its own results into `data/`. It has no published port and no access to the decoy.
 
-Status: a turn now **collects** what it may learn from, **groups** it into attack families and
-activates an instant, expiring **rule** for each family that has a safe one. Retraining with a
-promotion exam, awareness levels and traps come next.
+A turn **collects** what it may learn from, **groups** it into attack families, activates an instant,
+expiring **rule** for each family that has a safe one, and **retrains** the models when enough has been
+learned, promoting the new model only if it passes the exam. The awareness levels (below) are computed
+by the Gate, not the Wheel; the Wheel only records the level in its turn log.
 
 ### What it may learn from
 
@@ -407,19 +450,67 @@ to turn it off.
 
 ## Known limitations
 
-- **WebSockets are not proxied.** The Gate handles plain HTTP only. A WebSocket
-  upgrade is refused (400) and clients such as socket.io fall back to HTTP
-  long-polling, which the Gate fully inspects. Passing WebSocket frames through
-  blindly would bypass the rules, so it is left out until frames can be inspected.
+**Detection**
+- **The Brain misses things.** On my own hand-written payloads it catches 98% of the known families
+  and 100% of the ones I later added rules and training data for, but only about 62% of families it has never seen (no rules, no training data).
+  Those numbers come from a small corpus I wrote after seeing the failures, so treat them as
+  indicative, not as real-world performance. See [Evaluation](#evaluation).
+- **The training data is synthetic**, generated from templates, so the models learn my templates'
+  style. Real traffic would score worse on recall and differently on false positives.
+- **Shadow mode is the default for a reason.** At the saved threshold about 6% of odd-but-harmless input
+  (JSON in a query, code snippets, `{{name}}`) is flagged. Raising the threshold removes that and loses
+  most of the unseen-family catches. The decoy exists so a false positive costs a user fake data,
+  not a block, and it is not a cure: a misjudged person sees fake data for up to 10 minutes.
+- **Learned rules are crude.** They are literal fragments that several confirmed requests share, tested
+  against a corpus of normal requests. A rule only generalises within its shape, and it is only as safe
+  as that corpus.
+- **Learning is slow on purpose.** The Wheel learns only from sessions confirmed hostile (a trap hit,
+  a used honeytoken, repeated rule hits), so a family is learned only after an attacker has been caught
+  once. One confirmed attacker can still contribute up to 50 samples per session.
+- **The awareness thresholds are defaults I chose, not measurements**, because I have no real attack
+  traffic. A distributed attacker with several addresses can still push the Gate to Critical; the
+  effect is bounded (thresholds tighten by at most 20%, only suspicious clients are rate-cut).
+
+**Identity and state**
+- **A client is its source address.** People behind one NAT share a rate limit, a ban and a decoy
+  session. The Gate does not trust `X-Forwarded-For` from clients; behind a proxy it sees the proxy.
+- **Redis has no persistence here.** Bans, counters, decoy stickiness, awareness state and learned rules
+  are lost when it restarts (the Wheel re-learns rules from SQLite on its next turn). If Redis is down the
+  Gate fails open for bans and rate limits, while the fixed rules and the Brain keep working.
+
+**Responses and the decoy**
+- **Exit Guard blocks, it does not redact**, and it also scans the decoy's answers, so the decoy cannot
+  serve a believable bulk leak without an Exit Guard exception, which I have not built.
 - **The decoy proves little against a human who compares it with the real app.** Its answers follow
   the definition, not the real application's logic, and Faker data has no real relationships.
   It is built to waste an automated attacker's time and to produce training samples and
   confirmed-attacker signals, not to fool a careful manual tester.
+- **Very large uploads and downloads are untested**; the Gate buffers bodies.
+
+**Protocol and operations**
+- **WebSockets are not proxied.** The Gate handles plain HTTP only. A WebSocket
+  upgrade is refused (400) and clients such as socket.io fall back to HTTP
+  long-polling, which the Gate fully inspects. Passing WebSocket frames through
+  blindly would bypass the rules, so it is left out until frames can be inspected.
+- **Models are Python pickles.** Keep `data/models` private and writable only by the Wheel.
+- **This is a lab, not a hardened product.** There is no TLS, no authentication on `wheel.manage`
+  (it needs Redis and `data/` access), and no dashboard yet.
 
 ## Future work
 
-Host protection (file integrity, process monitoring, SSH guard) and a CVE
-watcher are out of scope for now.
+Planned in the build order: the Dashboard (phase 7) and optional eBPF kernel reflexes (phase 8).
+Ideas that need more evidence or design before building:
+- Train and calibrate on real labelled traffic or a public dataset, and keep unseen families held out.
+- Inspect WebSocket frames instead of refusing the upgrade.
+- An Exit Guard exception for decoy traffic, so a decoy can offer a believable bulk lure.
+- Learn the decoy's response shapes from real traffic, with values always generated, never copied.
+- Benchmark against open-appsec, CrowdSec and ModSecurity; "Beat Mahoraga" tests with slow, disguised
+  and poisoning attacks.
+- A CI workflow for GitHub that runs the tests and builds the images.
+
+Out of scope: host protection (file integrity, process monitoring, SSH guard) and a CVE watcher.
+Not planned, and never going to be: counter-attack ("hack-back"). It is illegal and wrong; defence stays
+with the decoy, tarpitting, honeytokens, logging and abuse reports.
 
 ## License
 
