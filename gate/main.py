@@ -15,6 +15,7 @@ from decoy.watch import DecoyWatch
 from gate.access_log import log_request, setup_logging
 from gate.config import Settings
 from gate.decoy_client import DecoyUnavailable, RemoteDecoy
+from gate.learned_rules import LearnedRules
 from gate.firewall import Decision, Firewall
 from gate.proxy import forward, inspection_target
 from memory.attack_log import AttackLog
@@ -88,6 +89,7 @@ def create_app(
         app.state.firewall = Firewall(
             settings, FastStore(redis_client), AttackLog(settings.sqlite_path), models,
             watch or load_watch(settings), SampleStore(settings.sqlite_path),
+            LearnedRules(redis_client, settings.learned_rules_refresh_seconds),
         )
         app.state.decoy = decoy or (
             RemoteDecoy(settings.decoy_url, settings.decoy_timeout) if settings.decoy_mode == "on" else None

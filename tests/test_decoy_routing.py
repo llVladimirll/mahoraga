@@ -54,11 +54,13 @@ class Rig:
 
     def __init__(self, settings: Settings, *, mode: str, brain_mode: str = "enforce", confident: float = 1.0,
                  sticky: int = 600, only_unusual: bool = False, decoy_transport: httpx.AsyncBaseTransport | None = None,
+                 redis: FakeAsyncRedis | None = None, learned_refresh: float = 10.0,
                  with_watch: bool = True, definition: Path = SHIPPED) -> None:
         self.settings = replace(settings, decoy_mode=mode, brain_mode=brain_mode,
-                                brain_confident_threshold=confident, decoy_sticky_seconds=sticky)
+                                brain_confident_threshold=confident, decoy_sticky_seconds=sticky,
+                                learned_rules_refresh_seconds=learned_refresh)
         self.upstream = Upstream()
-        self.redis = FakeAsyncRedis()
+        self.redis = redis or FakeAsyncRedis()
         self.decoy = FakerDecoy.load(definition, KEY)
         self.spy = Spy(decoy_transport or httpx.ASGITransport(app=create_decoy_app(self.decoy)))
         self.watch = DecoyWatch(self.decoy.trap_paths, HoneytokenTracker(KEY)) if with_watch else None

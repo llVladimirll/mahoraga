@@ -1,37 +1,82 @@
 """Run the Wheel: ``python -m wheel.run`` for one turn, ``--every MINUTES`` to keep turning.
 
-A turn reads what the decoy caught, keeps only what is confirmed hostile, and logs what it
-found. (Families, mini-rules, retraining and the promotion exam are added on top of this.)
+A turn reads what the decoy caught, keeps only what is confirmed hostile, groups it into attack
+families and activates an instant, expiring rule for each family that has a safe one. (Retraining
+and the promotion exam are added on top of this.)
 """
 
 import argparse
 import logging
 import sys
-from datetime import datetime
+from collections import Counter
+from datetime import datetime, timezone
 
+from redis import Redis
+
+from wheel import benign
 from wheel.config import WheelSettings
-from wheel.confirm import collect
+from wheel.confirm import Collection, collect
+from wheel.families import cluster, has_payload
+from wheel.minirules import build_for_family
+from wheel.rulestore import RuleStore
 from wheel.turns import TurnLog
 
 log = logging.getLogger("wheel")
 
 
-def run_turn(settings: WheelSettings, now: datetime | None = None) -> dict:
+def run_turn(
+    settings: WheelSettings, now: datetime | None = None, store: RuleStore | None = None
+) -> dict:
     """Do one turn and record it. Returns the summary that was logged.
 
     A failure is recorded as a ``failed`` turn and re-raised, so a broken turn is never silent.
     """
+    now = now or datetime.now(timezone.utc)
     turns = TurnLog(settings.sqlite_path)
     turn = turns.begin()
     try:
         collection = collect(settings, now)
+        store = store or RuleStore(Redis.from_url(settings.redis_url, socket_timeout=5))
+        learning = learn(collection, store, turns, turn, settings, now)
     except Exception as error:
         turns.finish(turn, "failed", {"error": f"{type(error).__name__}: {error}"})
         raise
-    summary = {"turn": turn, **collection.stats}
-    turns.finish(turn, "collected", summary)
+    summary = {"turn": turn, **collection.stats, **learning}
+    turns.finish(turn, "learned" if learning["rules_new"] else "collected", summary)
     log.info("turn %d: %s", turn, summary)
     return summary
+
+
+def learn(
+    collection: Collection, store: RuleStore, turns: TurnLog, turn: int, settings: WheelSettings, now: datetime
+) -> dict:
+    """Group the confirmed samples into families and activate a safe rule for each one that has it."""
+    payload = [s for s in collection.samples if has_payload(s)]
+    families = [f for f in cluster(payload, settings.cluster_distance) if len(f) >= settings.min_family_size]
+    if not families:  # nothing to learn: skip building the normal-traffic corpus
+        return {"payload_samples": len(payload), "families": 0, "normal_requests": 0,
+                "rules_new": 0, "rules_refreshed": 0, "rejected": {}}
+    normal = benign.synthetic(settings.benign_size) + benign.from_samples(collection.innocent)
+    rejected: Counter[str] = Counter()
+    new = refreshed = 0
+    for family in families:
+        outcome = build_for_family(family, normal, settings)
+        if outcome.rejected:
+            rejected[outcome.rejected] += 1
+        for rule in outcome.rules:
+            if store.is_active(rule.id):
+                refreshed += 1
+            elif new >= settings.max_new_rules:
+                rejected["turn-limit"] += 1
+                continue
+            else:
+                new += 1
+            store.activate(rule.id, rule.pattern, settings.rule_ttl, turn)
+            turns.remember_rule(turn, rule.id, rule.pattern, rule.family_size, rule.covers, now + settings.rule_ttl)
+    return {
+        "payload_samples": len(payload), "families": len(families), "normal_requests": len(normal),
+        "rules_new": new, "rules_refreshed": refreshed, "rejected": dict(rejected),
+    }
 
 
 def main(argv: list[str] | None = None) -> int:

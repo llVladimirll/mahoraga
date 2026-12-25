@@ -43,6 +43,8 @@ class Settings:
     decoy_url: str = "http://decoy:8081"
     decoy_sticky_seconds: int = 600
     decoy_timeout: float = 3.0
+    # Rules the Wheel has learned (kept in Redis). 0 seconds turns the feature off.
+    learned_rules_refresh_seconds: float = 10.0
     # Where the per-install key lives and which decoy definition lists the trap paths.
     # None disables trap and honeytoken watching (tests, or no decoy files at all).
     decoy_key_file: str | None = None
@@ -80,6 +82,7 @@ class Settings:
             decoy_url=os.environ.get("DECOY_URL", "http://decoy:8081").rstrip("/"),
             decoy_sticky_seconds=int(os.environ.get("DECOY_STICKY_SECONDS", "600")),
             decoy_timeout=float(os.environ.get("DECOY_TIMEOUT_SECONDS", "3")),
+            learned_rules_refresh_seconds=float(os.environ.get("LEARNED_RULES_REFRESH_SECONDS", "10")),
             decoy_key_file=os.environ.get("DECOY_KEY_FILE", "data/decoy/install.key") or None,
             decoy_definition=os.environ.get("DECOY_DEFINITION", "decoy/definitions/juice-shop.yaml") or None,
         )

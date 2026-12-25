@@ -215,9 +215,9 @@ path: a slow or crashing turn cannot affect traffic. It is optional (`docker com
 or `COMPOSE_PROFILES=decoy,wheel` in `.env`), reads the attack log and the decoy's samples, and
 writes only its own results into `data/`. It has no published port and no access to the decoy.
 
-Status: **turn 1 is built**: it decides what the Wheel may learn from, and logs each turn.
-Grouping attacks into families, instant mini-rules, retraining with a promotion exam, awareness
-levels and traps come next.
+Status: a turn now **collects** what it may learn from, **groups** it into attack families and
+activates an instant, expiring **rule** for each family that has a safe one. Retraining with a
+promotion exam, awareness levels and traps come next.
 
 ### What it may learn from
 
@@ -246,9 +246,46 @@ can contribute at most `WHEEL_SESSION_CAP` samples (50), and one turn at most `W
 (2000, newest first). A session is identified only by the opaque id that the Gate stores next to
 each attack row, so the Wheel never needs the install key or any client address.
 
-Each turn is a row in the `wheel_turns` table (status, what it saw, what it kept), and a failed
-turn is recorded and reported, never silent. Run one turn by hand with
+Each turn is a row in the `wheel_turns` table (status, what it saw, what it kept, what it learned),
+and a failed turn is recorded and reported, never silent. Run one turn by hand with
 `docker compose run --rm wheel python -m wheel.run`.
+
+### Families and instant rules
+
+1. **Families.** The confirmed samples that carry input (a plain page or API listing the attacker
+   browsed is reconnaissance and is dropped) are normalised like the Gate normalises them and
+   clustered by character n-gram similarity. The number of families is not preset, and a group
+   smaller than `WHEEL_MIN_FAMILY_SIZE` (3) is noise.
+2. **A rule per family.** The rule is built from the token sequences that at least
+   `WHEEL_MIN_COVERAGE` (80%) of the family shares, so it catches the next variation and not only
+   the requests already seen. A rule must contain a suspicious character (a quote, bracket,
+   `$`, `..` and so on): plain words appear in every normal request. Up to 3 rules per family.
+3. **The safety check.** A rule goes live only if it matches **none** of a normal-traffic corpus:
+   `WHEEL_BENIGN_SIZE` generated normal requests, plus the real, scrubbed requests the decoy
+   served to sessions that were never confirmed hostile. One normal request matched rejects it.
+   (Requests the models themselves flagged as attacks are not counted as normal.)
+4. **Activation.** Rules go into Redis, one expiring key each (`WHEEL_RULE_TTL_HOURS`, default 168).
+   A rule the Wheel learns again is refreshed, otherwise it expires on its own, so a bad rule
+   fixes itself. One turn adds at most `WHEEL_MAX_NEW_RULES` (10). Every activated rule is kept in
+   the `wheel_rules` table for audit.
+
+The Gate re-reads the rules every `LEARNED_RULES_REFRESH_SECONDS` (default 10; 0 turns the feature
+off), so a new rule needs no restart. A learned rule is tried after the fixed rules, sees through
+the same encodings, and a hit is blocked and counts as a strike like any other (logged as
+`wheel:<id>`). If Redis is down, the last known rules keep applying.
+
+**Rules are not trusted when they are read.** A learned rule is literal text joined by `\s*`
+(any whitespace) and nothing else: no groups, alternation, classes or other quantifiers, so a
+rule can never be slow or catastrophic, even if someone tampered with Redis. Anything that does
+not fit that format, or is too short to be a real rule, is ignored with a warning.
+
+See and remove rules by hand: `docker compose run --rm wheel python -m wheel.manage list` and
+`... remove RULE_ID`.
+
+**Limits.** The rules are crude: literal fragments, not understanding. The safety check is only
+as good as its corpus of normal traffic, which is why rules expire and a turn can add only a few.
+A family seen from a single attacker can still produce a rule (bounded by the per-session cap and
+the safety check); raise `WHEEL_MIN_FAMILY_SIZE` if that worries you.
 
 ## Exit Guard
 

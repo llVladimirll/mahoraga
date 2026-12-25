@@ -5,6 +5,7 @@ normalised by Eyes first, so encodings and obfuscation do not hide a payload.
 """
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from brain.eyes import normalise, normalise_detailed
@@ -73,26 +74,31 @@ RULES: tuple[Rule, ...] = (
 )
 
 
-def match_request(path: str, query: str, bodies: list[str]) -> Rule | None:
+def match_request(path: str, query: str, bodies: list[str], extra: Sequence[Rule] = ()) -> Rule | None:
     """Run every rule on a request.
 
     A line break in the path or query is always an attack (CRLF / header injection);
     in a body it is ordinary text, so only path and query are checked for it.
+    ``extra`` are learned rules, tried only after the fixed ones.
     """
     for part in (path, query):
         if normalise_detailed(part[:MAX_INSPECTED_CHARS]).line_breaks:
             return CRLF_RULE
-    return match_rules(path, query, *bodies)
+    return match_rules(path, query, *bodies, extra=extra)
 
 
 CRLF_RULE = Rule("crlf-injection", re.compile(r"(?!)"))  # never matches text; used by match_request
 
 
-def match_rules(*parts: str) -> Rule | None:
-    """Return the first rule matched by any of ``parts`` (path, query, body...)."""
-    for part in parts:
-        text = normalise(part[:MAX_INSPECTED_CHARS])
-        for rule in RULES:
-            if rule.pattern.search(text):
-                return rule
+def match_rules(*parts: str, extra: Sequence[Rule] = ()) -> Rule | None:
+    """Return the first rule matched by any of ``parts`` (path, query, body...).
+
+    Fixed rules win over ``extra`` (learned) rules, whichever part they match in.
+    """
+    texts = [normalise(part[:MAX_INSPECTED_CHARS]) for part in parts]
+    for rules in (RULES, extra):
+        for text in texts:
+            for rule in rules:
+                if rule.pattern.search(text):
+                    return rule
     return None

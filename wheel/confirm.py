@@ -78,6 +78,9 @@ class Collection:
 
     samples: list[Sample] = field(default_factory=list)
     stats: dict[str, int] = field(default_factory=dict)
+    # Decoyed requests that were NOT confirmed hostile (real users the models misjudged, or
+    # strangers on a shared address). Rules are tested against them as real normal traffic.
+    innocent: list[Sample] = field(default_factory=list)
 
 
 def collect(settings: WheelSettings, now: datetime | None = None) -> Collection:
@@ -160,15 +163,18 @@ def _filter(rows: list[sqlite3.Row], confirmed: dict[str, Evidence], settings: W
     stats = {"seen": len(rows), "unconfirmed": 0, "out_of_visit": 0, "duplicates": 0, "session_capped": 0,
              "over_limit": 0}
     kept: list[Sample] = []
+    innocent: list[Sample] = []
     per_session: dict[str, int] = {}
     seen_keys: set[str] = set()
     for row in rows:
         session = row["session"]
         if session not in confirmed:
             stats["unconfirmed"] += 1
+            _keep_as_innocent(innocent, row, settings)
             continue
         if not confirmed[session].covers(_parse(row["ts"]), settings.visit):
             stats["out_of_visit"] += 1
+            _keep_as_innocent(innocent, row, settings)
             continue
         key = _dedupe_key(row)
         if key in seen_keys:
@@ -186,7 +192,13 @@ def _filter(rows: list[sqlite3.Row], confirmed: dict[str, Evidence], settings: W
     kept.reverse()  # oldest first reads naturally
     stats["kept"] = len(kept)
     stats["confirmed_sessions"] = len(confirmed)
-    return Collection(kept, stats)
+    return Collection(kept, stats, innocent)
+
+
+def _keep_as_innocent(innocent: list[Sample], row: sqlite3.Row, settings: WheelSettings) -> None:
+    """Remember a decoyed request as normal traffic, unless the models themselves called it an attack."""
+    if row["reason"] != "uncertain-attack" and len(innocent) < settings.max_samples:
+        innocent.append(_to_sample(row, "none"))
 
 
 def _dedupe_key(row: sqlite3.Row) -> str:

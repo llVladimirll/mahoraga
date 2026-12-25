@@ -14,6 +14,17 @@ CREATE TABLE IF NOT EXISTS wheel_turns (
     summary     TEXT NOT NULL
 )
 """
+RULES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS wheel_rules (
+    rule_id     TEXT PRIMARY KEY,
+    pattern     TEXT NOT NULL,
+    family_size INTEGER NOT NULL,
+    covers      INTEGER NOT NULL,
+    first_turn  INTEGER NOT NULL,
+    last_turn   INTEGER NOT NULL,
+    expires_at  TEXT NOT NULL
+)
+"""
 MAX_SUMMARY_CHARS = 8_000
 
 
@@ -28,6 +39,7 @@ class TurnLog:
         self._path = path
         with closing(self._connect()) as conn:
             conn.execute(SCHEMA)
+            conn.execute(RULES_SCHEMA)
             conn.commit()
 
     def _connect(self) -> sqlite3.Connection:
@@ -56,3 +68,21 @@ class TurnLog:
         with closing(self._connect()) as conn:
             conn.row_factory = sqlite3.Row
             return conn.execute("SELECT * FROM wheel_turns ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+
+    def remember_rule(self, turn: int, rule_id: str, pattern: str, family_size: int, covers: int,
+                      expires_at: datetime) -> None:
+        """Keep an audit record of every rule the Wheel activated (the live copy is in Redis and expires)."""
+        with closing(self._connect()) as conn:
+            conn.execute(
+                "INSERT INTO wheel_rules (rule_id, pattern, family_size, covers, first_turn, last_turn, expires_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT(rule_id) DO UPDATE SET last_turn = excluded.last_turn,"
+                " family_size = excluded.family_size, covers = excluded.covers, expires_at = excluded.expires_at",
+                (rule_id, pattern, family_size, covers, turn, turn, expires_at.isoformat()),
+            )
+            conn.commit()
+
+    def rules(self) -> list[sqlite3.Row]:
+        with closing(self._connect()) as conn:
+            conn.row_factory = sqlite3.Row
+            return conn.execute("SELECT * FROM wheel_rules ORDER BY first_turn, rule_id").fetchall()

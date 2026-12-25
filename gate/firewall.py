@@ -10,6 +10,7 @@ from brain.brain import Brain
 from brain.eyes import body_parts
 from brain.rules import match_request, match_rules
 from decoy.watch import DecoyWatch
+from gate.learned_rules import LearnedRules
 from gate.scrub import scrub_body, scrub_text
 from exit_guard.guard import ExitGuard, GuardLimits
 from gate.config import Settings
@@ -43,6 +44,7 @@ class Firewall:
         brain: Brain | None = None,
         watch: DecoyWatch | None = None,
         samples: SampleStore | None = None,
+        learned: LearnedRules | None = None,
     ) -> None:
         self._s = settings
         self._store = store
@@ -50,6 +52,7 @@ class Firewall:
         self._brain = brain or Brain()
         self._watch = watch
         self._samples = samples
+        self._learned = learned
         # Routing to the decoy needs the install key (for session ids), so no watch means no decoy.
         self._decoy_on = settings.decoy_mode == "on" and watch is not None
         if settings.decoy_mode == "on" and watch is None:
@@ -95,8 +98,9 @@ class Firewall:
         signal = await self._check_decoy_signals(client_ip, method, path, query, body, credentials)
 
         text = body.decode("utf-8", errors="ignore")
-        rule = match_request(path, query, body_parts(text))
-        if rule:  # fixed rules always win: a rule hit is blocked, never sent to the decoy
+        learned = await self._learned.current() if self._learned else ()
+        rule = match_request(path, query, body_parts(text), extra=learned)
+        if rule:  # a rule hit (fixed first, then learned) is blocked, never sent to the decoy
             await self._record(client_ip, method, path, query, rule.id, "blocked")
             await self._add_strike(client_ip)
             return Decision(403, rule.id)
