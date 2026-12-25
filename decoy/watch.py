@@ -39,6 +39,10 @@ class DecoyWatch:
                 log.warning("no trap paths will be watched: %s", error)
         return cls(paths, HoneytokenTracker(key))
 
+    def session_for(self, client_ip: str) -> str:
+        """The opaque session id the decoy sees for this client."""
+        return self._tracker.session_id_for(client_ip)
+
     def is_trap(self, path: str) -> bool:
         """True if ``path`` is one of this install's trap paths."""
         return traps.normalise(path) in self._traps

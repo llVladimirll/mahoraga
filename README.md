@@ -165,19 +165,48 @@ Safety by construction:
   and emails use the reserved `example.*` domains.
 
 The decoy is **optional**. It only starts when you ask for it (`docker compose --profile decoy up`
-or `COMPOSE_PROFILES=decoy` in `.env`), and the Gate does not depend on it. `DECOY_MODE` sets what
-the Gate does with unusual requests:
+or `COMPOSE_PROFILES=decoy` in `.env`), and the Gate does not depend on it.
 
-| `DECOY_MODE` | Unusual request |
-|---|---|
-| `off` (default) | forwarded to the real app and flagged `unusual` in the attack log |
-| `shadow` | same, and the log also says where it would have gone |
-| `on` | sent to the decoy |
+### Routing
 
-Status: the decoy, trap/honeytoken watching and the definition format are built and tested.
-Routing requests to the decoy (`shadow` and `on`) and saving what it sees as training samples
-come next. On a Linux VM run `mkdir -p data/decoy && chown 10001 data data/decoy` once, like the
-`data` folder, so the Gate can write the key.
+Routing is tiered. The decoy is a softer answer than a block, so it only takes requests the
+Gate is not sure about:
+
+| Request | Decoy `off` (default) | Decoy `shadow` | Decoy `on` |
+|---|---|---|---|
+| fixed-rule hit | blocked (403) | blocked | blocked, always, even for a client already on the decoy |
+| **confident** attack (score at or above `BRAIN_CONFIDENT_THRESHOLD`) | blocked in `enforce`, logged in `shadow` | same | same |
+| **uncertain** attack (above the block threshold, below the confident one) | blocked in `enforce`, logged in `shadow` | same, plus `would-decoy` | **sent to the decoy** |
+| unusual | forwarded and flagged `unusual` | same, plus `would-decoy` | **sent to the decoy** |
+| trap path or stolen honeytoken | logged, strike | same | logged, strike, **sent to the decoy** |
+| normal | forwarded | forwarded | forwarded |
+
+- **Sticky.** Once a client is sent to the decoy it stays there for `DECOY_STICKY_SECONDS`
+  (default 600, one Redis key per client). Fake login tokens keep working, the attacker's next
+  steps are captured, and the real app and the decoy are never mixed within one session.
+  The cost is that a real user the models misjudged sees fake data for up to ten minutes.
+- **Never more permissive than with the decoy off.** If the decoy is down, slow or broken, a
+  request goes where it would have gone without it: attacks the Brain would block in `enforce`
+  are still blocked (also for sticky clients), anything else is forwarded.
+- **Exit Guard still applies** to the decoy's answers.
+- **What the decoy is told.** Only the method, the path and an opaque session id (a keyed hash of
+  the client address). Never the query string, body, cookies, Authorization header or address.
+- `DECOY_MODE=on` needs the install key (`data/decoy/install.key`); without it the Gate logs a
+  warning and behaves as `off`.
+
+### Training samples
+
+Every request routed to the decoy (or, in `shadow`, that would have been) is saved in the
+`samples` table of `data/mahoraga.db`, for the Wheel to cluster in Phase 6. A routed request may
+come from a real user the models misjudged, so samples are **scrubbed before they are stored**:
+values of password, token, cookie, key and card fields are replaced by `[redacted]`, emails by
+`[email]`, JWT-like strings, long hex strings and card-like numbers are masked, and the client is
+identified only by the opaque session id. A field value that the models recognise as an attack
+(an injection typed into a password box) is kept, because that is what the Wheel learns from.
+Scrubbing is best effort on free text, so treat `data/` as private.
+
+On a Linux VM run `mkdir -p data/decoy && chown 10001 data data/decoy` once, like the `data`
+folder, so the Gate can write the key.
 
 ## Exit Guard
 
@@ -202,6 +231,10 @@ to turn it off.
   upgrade is refused (400) and clients such as socket.io fall back to HTTP
   long-polling, which the Gate fully inspects. Passing WebSocket frames through
   blindly would bypass the rules, so it is left out until frames can be inspected.
+- **The decoy proves little against a human who compares it with the real app.** Its answers follow
+  the definition, not the real application's logic, and Faker data has no real relationships.
+  It is built to waste an automated attacker's time and to produce training samples and
+  confirmed-attacker signals, not to fool a careful manual tester.
 
 ## Future work
 

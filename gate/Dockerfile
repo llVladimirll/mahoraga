@@ -11,8 +11,8 @@ COPY gate/ gate/
 COPY brain/ brain/
 COPY memory/ memory/
 COPY exit_guard/ exit_guard/
-# Only the decoy parts the Gate needs (trap paths, honeytokens): no fake-data generator.
-COPY decoy/__init__.py decoy/install.py decoy/honeytoken.py decoy/traps.py decoy/watch.py decoy/
+# Only the decoy parts the Gate needs (the backend interface, trap paths, honeytokens): no fake-data generator.
+COPY decoy/__init__.py decoy/backend.py decoy/install.py decoy/honeytoken.py decoy/traps.py decoy/watch.py decoy/
 
 RUN useradd --no-create-home --uid 10001 gate && mkdir -p /app/data && chown gate /app/data
 USER gate

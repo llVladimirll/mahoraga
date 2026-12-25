@@ -30,6 +30,9 @@ class Settings:
     model_dir: str = "data/models"
     brain_block_threshold: float | None = None  # None = use the threshold saved with the model
     brain_anomaly_threshold: float | None = None
+    # An attack scoring at or above this is "confident": blocked, never sent to the decoy.
+    # Below it (but above the block threshold) is "uncertain": the decoy takes it, if enabled.
+    brain_confident_threshold: float = 0.9
     exit_guard_enabled: bool = True
     exit_guard_max_bytes: int = 2_000_000
     exit_guard_bulk_rows: int = 150
@@ -39,6 +42,7 @@ class Settings:
     decoy_mode: str = "off"
     decoy_url: str = "http://decoy:8081"
     decoy_sticky_seconds: int = 600
+    decoy_timeout: float = 3.0
     # Where the per-install key lives and which decoy definition lists the trap paths.
     # None disables trap and honeytoken watching (tests, or no decoy files at all).
     decoy_key_file: str | None = None
@@ -47,6 +51,8 @@ class Settings:
     def __post_init__(self) -> None:
         if self.decoy_mode not in DECOY_MODES:
             raise ValueError(f"DECOY_MODE must be one of {DECOY_MODES}, got {self.decoy_mode!r}")
+        if not 0 < self.brain_confident_threshold <= 1:
+            raise ValueError("BRAIN_CONFIDENT_THRESHOLD must be above 0 and at most 1")
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -65,6 +71,7 @@ class Settings:
             model_dir=os.environ.get("MODEL_DIR", "data/models"),
             brain_block_threshold=_optional_float("BRAIN_BLOCK_THRESHOLD"),
             brain_anomaly_threshold=_optional_float("BRAIN_ANOMALY_THRESHOLD"),
+            brain_confident_threshold=float(os.environ.get("BRAIN_CONFIDENT_THRESHOLD", "0.9")),
             exit_guard_enabled=os.environ.get("EXIT_GUARD_ENABLED", "true").lower() == "true",
             exit_guard_max_bytes=int(os.environ.get("EXIT_GUARD_MAX_BYTES", "2000000")),
             exit_guard_bulk_rows=int(os.environ.get("EXIT_GUARD_BULK_ROWS", "150")),
@@ -72,6 +79,7 @@ class Settings:
             decoy_mode=os.environ.get("DECOY_MODE", "off").strip().lower(),
             decoy_url=os.environ.get("DECOY_URL", "http://decoy:8081").rstrip("/"),
             decoy_sticky_seconds=int(os.environ.get("DECOY_STICKY_SECONDS", "600")),
+            decoy_timeout=float(os.environ.get("DECOY_TIMEOUT_SECONDS", "3")),
             decoy_key_file=os.environ.get("DECOY_KEY_FILE", "data/decoy/install.key") or None,
             decoy_definition=os.environ.get("DECOY_DEFINITION", "decoy/definitions/juice-shop.yaml") or None,
         )

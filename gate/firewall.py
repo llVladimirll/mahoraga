@@ -8,12 +8,14 @@ from redis.exceptions import RedisError
 
 from brain.brain import Brain
 from brain.eyes import body_parts
-from brain.rules import match_request
+from brain.rules import match_request, match_rules
 from decoy.watch import DecoyWatch
+from gate.scrub import scrub_body, scrub_text
 from exit_guard.guard import ExitGuard, GuardLimits
 from gate.config import Settings
 from memory.attack_log import AttackLog
 from memory.fast_store import FastStore
+from memory.samples import SampleStore
 
 log = logging.getLogger("gate.firewall")
 
@@ -25,6 +27,9 @@ class Decision:
     status: int
     reason: str
     retry_after: int | None = None
+    decoy: bool = False  # answer from the decoy instead of stopping or forwarding
+    session: str = ""  # the opaque session id the decoy will see
+    fallback: "Decision | None" = None  # what to do if the decoy cannot answer (None = forward)
 
 
 class Firewall:
@@ -37,12 +42,18 @@ class Firewall:
         attack_log: AttackLog,
         brain: Brain | None = None,
         watch: DecoyWatch | None = None,
+        samples: SampleStore | None = None,
     ) -> None:
         self._s = settings
         self._store = store
         self._attacks = attack_log
         self._brain = brain or Brain()
         self._watch = watch
+        self._samples = samples
+        # Routing to the decoy needs the install key (for session ids), so no watch means no decoy.
+        self._decoy_on = settings.decoy_mode == "on" and watch is not None
+        if settings.decoy_mode == "on" and watch is None:
+            log.warning("DECOY_MODE=on needs the install key; the decoy will not be used")
         self._exit_guard = ExitGuard(
             GuardLimits(
                 max_bytes=settings.exit_guard_max_bytes,
@@ -81,15 +92,23 @@ class Firewall:
         early = await self._check_ban_and_rate(client_ip, method, path, query)
         if early:
             return early
-        await self._check_decoy_signals(client_ip, method, path, query, body, credentials)
+        signal = await self._check_decoy_signals(client_ip, method, path, query, body, credentials)
 
         text = body.decode("utf-8", errors="ignore")
         rule = match_request(path, query, body_parts(text))
-        if rule:
+        if rule:  # fixed rules always win: a rule hit is blocked, never sent to the decoy
             await self._record(client_ip, method, path, query, rule.id, "blocked")
             await self._add_strike(client_ip)
             return Decision(403, rule.id)
-        return await self._check_brain(client_ip, method, path, query, text)
+
+        request = _Request(client_ip, method, path, query, text)
+        if signal:  # a trap path or a stolen honeytoken: the client is an attacker
+            return await self._send_or_note(request, signal, verdict=signal, record_row=False)
+        if self._decoy_on and await self._on_decoy(client_ip):
+            # The Brain still looks, but only to know what to do if the decoy cannot answer.
+            return await self._to_decoy(request, "sticky", verdict="sticky", mark=False,
+                                        fallback=await self._brain_fallback(request))
+        return await self._check_brain(request)
 
     async def _check_ban_and_rate(
         self, client_ip: str, method: str, path: str, query: str
@@ -110,23 +129,28 @@ class Firewall:
 
     async def _check_decoy_signals(
         self, client_ip: str, method: str, path: str, query: str, body: bytes, credentials: str
-    ) -> None:
+    ) -> str | None:
         """Log (and count as a strike) a request for a trap path or one using a honeytoken.
 
         Neither is a mistake a real user makes: trap paths exist in no real app, and a
         honeytoken can only have come from a decoy answer. The request is not stopped here;
-        the other checks still run.
+        the other checks still run. Returns ``"trap"`` or ``"honeytoken"`` (or None) so the
+        caller can send the client to the decoy.
         """
         if self._watch is None:
-            return
+            return None
+        signal = None
         if self._watch.is_trap(path):
             await self._record(client_ip, method, path, query, "decoy:trap", "trap-hit", verdict="attacker-confirmed")
             await self._add_strike(client_ip)
+            signal = "trap"
         text = body.decode("utf-8", errors="ignore")
         if self._watch.stolen_tokens(credentials, path, query, text):
             await self._record(client_ip, method, path, query, "decoy:honeytoken", "honeytoken-used",
                                verdict="theft-confirmed")
             await self._add_strike(client_ip)
+            signal = "honeytoken"
+        return signal
 
     async def _add_strike(self, client_ip: str) -> None:
         """Count a blocked request against ``client_ip`` and ban repeat offenders."""
@@ -137,32 +161,136 @@ class Firewall:
         except RedisError:
             log.warning("fast memory unavailable; strike not recorded")
 
-    async def _check_brain(
-        self, client_ip: str, method: str, path: str, query: str, body: str
-    ) -> Decision | None:
-        """Ask the trained models. In shadow mode this only scores and logs."""
+    async def _check_brain(self, request: "_Request") -> Decision | None:
+        """Ask the trained models, then decide: block, send to the decoy, or let through.
+
+        * confident attack: blocked (enforce mode) or logged (shadow mode), never decoyed
+        * uncertain attack, or unusual request: the decoy's job, when it is enabled
+        With the decoy off, those two get the Phase 4 treatment: blocked or logged for an
+        attack, forwarded and flagged ``unusual`` otherwise.
+        """
+        assessment = await self._assess(request)
+        if assessment is None or assessment.verdict == "normal":
+            return None
+
+        enforce = self._s.brain_mode == "enforce"
+        uncertain = assessment.verdict == "attack" and (assessment.score or 0) < self._s.brain_confident_threshold
+        if assessment.verdict == "unusual" or uncertain:
+            would_block = Decision(403, "brain:pattern") if (assessment.verdict == "attack" and enforce) else None
+            routed = await self._send_or_note(
+                request, "uncertain-attack" if uncertain else "unusual", verdict=assessment.verdict,
+                assessment=assessment, fallback=would_block,
+            )
+            if routed:
+                return routed
+
+        if assessment.verdict == "attack":
+            action = "blocked" if enforce else "shadow-block"
+            await self._record(*request.head, "brain:pattern", action, assessment.score, "attack", assessment.anomaly)
+            if enforce:
+                await self._add_strike(request.client_ip)
+                return Decision(403, "brain:pattern")
+        else:
+            # Decoy off or shadow: the request goes to the real app, flagged for review.
+            await self._record(*request.head, "brain:anomaly", "unusual", assessment.score, "unusual", assessment.anomaly)
+        return None
+
+    async def _assess(self, request: "_Request"):
+        """The Brain's assessment, or None if there are no models or the Brain failed."""
         if not self._brain.loaded:
             return None
         try:
-            assessment = await asyncio.to_thread(self._brain.assess, path, query, body)
+            return await asyncio.to_thread(self._brain.assess, request.path, request.query, request.text)
         except Exception:  # a model fault must never stop traffic
             log.exception("brain failed; request allowed")
             return None
 
-        if assessment.verdict == "attack":
-            enforce = self._s.brain_mode == "enforce"
-            action = "blocked" if enforce else "shadow-block"
-            await self._record(client_ip, method, path, query, "brain:pattern", action,
-                               assessment.score, "attack", assessment.anomaly)
-            if enforce:
-                await self._add_strike(client_ip)
-                return Decision(403, "brain:pattern")
-        elif assessment.verdict == "unusual":
-            # With the decoy off (the default) an unusual request is forwarded to the real app
-            # and flagged in the attack log, so it can be reviewed and used as a training sample.
-            await self._record(client_ip, method, path, query, "brain:anomaly", "unusual",
-                               assessment.score, "unusual", assessment.anomaly)
+    async def _brain_fallback(self, request: "_Request") -> Decision | None:
+        """A 403 if the Brain would block this request in enforce mode, else None."""
+        if self._s.brain_mode != "enforce":
+            return None
+        assessment = await self._assess(request)
+        if assessment is not None and assessment.verdict == "attack":
+            return Decision(403, "brain:pattern")
         return None
+
+    async def _send_or_note(
+        self, request: "_Request", reason: str, *, verdict: str, assessment=None,
+        fallback: Decision | None = None, record_row: bool = True,
+    ) -> Decision | None:
+        """Decoy on: route the request there. Shadow: note where it would have gone. Off: nothing."""
+        if self._decoy_on:
+            return await self._to_decoy(request, reason, verdict=verdict, assessment=assessment,
+                                        fallback=fallback)
+        if self._s.decoy_mode == "shadow":
+            if record_row:
+                await self._record(*request.head, f"decoy:{reason}", "would-decoy",
+                                   getattr(assessment, "score", None), verdict, getattr(assessment, "anomaly", None))
+            await self._save_sample(request, "shadow", reason, assessment)
+        return None
+
+    async def _to_decoy(
+        self, request: "_Request", reason: str, *, verdict: str, assessment=None,
+        fallback: Decision | None = None, mark: bool = True,
+    ) -> Decision:
+        """Answer from the decoy, and keep this client there for a while so its session stays coherent."""
+        if mark:
+            await self._mark_on_decoy(request.client_ip)
+        await self._record(*request.head, f"decoy:{reason}", "decoyed",
+                           getattr(assessment, "score", None), verdict, getattr(assessment, "anomaly", None))
+        await self._save_sample(request, "decoy", reason, assessment)
+        return Decision(200, f"decoy:{reason}", decoy=True, session=self._watch.session_for(request.client_ip),
+                        fallback=fallback)
+
+    async def decoy_failed(self, decision: Decision, *, client_ip: str, method: str, path: str, query: str) -> Decision | None:
+        """The decoy could not answer: do what would have happened with the decoy off.
+
+        The decoy must never make the firewall more permissive, so a request that was going to
+        be blocked still is. Returns the Decision to apply, or None to forward to the real app.
+        """
+        await self._record(client_ip, method, path, query, "decoy:unavailable", "decoy-unavailable")
+        fallback = decision.fallback
+        if fallback:
+            await self._record(client_ip, method, path, query, fallback.reason, "blocked")
+            await self._add_strike(client_ip)
+        return fallback
+
+    async def _on_decoy(self, client_ip: str) -> bool:
+        try:
+            return await self._store.is_on_decoy(client_ip)
+        except RedisError:
+            log.warning("fast memory unavailable; decoy stickiness skipped")
+            return False
+
+    async def _mark_on_decoy(self, client_ip: str) -> None:
+        try:
+            await self._store.send_to_decoy(client_ip, self._s.decoy_sticky_seconds)
+        except RedisError:
+            log.warning("fast memory unavailable; this client will not stay on the decoy")
+
+    async def _save_sample(self, request: "_Request", source: str, reason: str, assessment=None) -> None:
+        """Keep the scrubbed request as a training sample. Never lets a storage fault stop traffic."""
+        if self._samples is None or self._watch is None:
+            return
+        try:
+            await asyncio.to_thread(self._write_sample, request, source, reason, assessment)
+        except Exception:
+            log.exception("could not save a sample")
+
+    def _write_sample(self, request: "_Request", source: str, reason: str, assessment) -> None:
+        is_attack = self._looks_like_an_attack
+        self._samples.record(
+            session=self._watch.session_for(request.client_ip), method=request.method, path=request.path,
+            query=scrub_text(request.query, is_attack), body=scrub_body(request.text, is_attack),
+            source=source, reason=reason,
+            score=getattr(assessment, "score", None), anomaly=getattr(assessment, "anomaly", None),
+        )
+
+    def _looks_like_an_attack(self, value: str) -> bool:
+        """Is this field value itself an attack payload (so worth keeping in a sample)?"""
+        if match_rules(value):
+            return True
+        return self._brain.loaded and self._brain.assess("/", "", value).verdict == "attack"
 
     async def _record(
         self,
@@ -181,3 +309,19 @@ class Firewall:
             client_ip=client_ip, method=method, path=path, query=query,
             rule=rule, action=action, score=score, verdict=verdict, anomaly=anomaly,
         )
+
+
+@dataclass(frozen=True)
+class _Request:
+    """The parts of a request the pipeline passes around after reading the body."""
+
+    client_ip: str
+    method: str
+    path: str
+    query: str
+    text: str  # the body, decoded
+
+    @property
+    def head(self) -> tuple[str, str, str, str]:
+        """(client_ip, method, path, query): the leading arguments of ``Firewall._record``."""
+        return self.client_ip, self.method, self.path, self.query

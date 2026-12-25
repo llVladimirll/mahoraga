@@ -83,3 +83,22 @@ def test_the_decoy_is_locked_down():
     assert decoy["read_only"] is True and decoy["cap_drop"] == ["ALL"]
     assert "no-new-privileges:true" in decoy["security_opt"]
     assert decoy["depends_on"] == ["gate"]  # the Gate creates the install key
+
+
+def test_the_gate_image_contains_every_decoy_module_the_gate_imports():
+    """The Gate image copies a short list of decoy files; a missing one only fails once the container starts."""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).parent.parent
+    copied = set()
+    for line in (root / "gate" / "Dockerfile").read_text().splitlines():
+        if line.startswith("COPY decoy/"):
+            copied |= {Path(part).stem for part in line.split()[1:-1]}
+    needed, queue = set(), ["gate/main.py", "gate/firewall.py", "gate/decoy_client.py", "gate/proxy.py"]
+    while queue:
+        for name in re.findall(r"^(?:from|import) decoy\.(\w+)", (root / queue.pop()).read_text(), re.MULTILINE):
+            if name not in needed:
+                needed.add(name)
+                queue.append(f"decoy/{name}.py")
+    assert needed <= copied, f"Gate image is missing decoy modules: {sorted(needed - copied)}"

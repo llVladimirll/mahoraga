@@ -48,6 +48,10 @@ class HoneytokenTracker:
         """A short, non-reversible label for a session (so raw session ids are never in a token)."""
         return hmac.new(self._key, f"sid:{session_id}".encode(), hashlib.sha256).hexdigest()[:8]
 
+    def session_id_for(self, client_ip: str) -> str:
+        """An opaque, stable session id for a client address (the raw address never goes to the decoy)."""
+        return hmac.new(self._key, f"session:{client_ip}".encode(), hashlib.sha256).hexdigest()[:16]
+
     def mint(self, session_id: str, nonce: int, now: float) -> str:
         """Create a token for ``session_id``. ``nonce`` makes tokens differ; ``now`` is in seconds."""
         claims = {"sid": self.tag_for(session_id), "jti": f"{nonce & 0xFFFFFFFF:08x}",
