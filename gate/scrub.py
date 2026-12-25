@@ -24,10 +24,13 @@ _SENSITIVE_NAME = re.compile(
     r"pass(word|wd|phrase)?|pwd|secret|token|auth|cookie|session|api[-_]?key|credential|card|cvv|ssn|iban",
     re.IGNORECASE,
 )
-_PAIR = re.compile(r"(?P<name>[^&=\s;,\"']+)=(?P<value>[^&\s;,\"']*)")
+# Every pattern that starts with an open-ended run (`[...]+`) begins with a lookbehind that only lets it start at the
+# first character of that run. Without it, a long run with no `=`, `@` or `.` after it is retried from every
+# position, which is quadratic: 20,000 characters of "x" took four seconds on the Gate's single event loop.
+_PAIR = re.compile(r"(?<![^&=\s;,\"'])(?P<name>[^&=\s;,\"']+)=(?P<value>[^&\s;,\"']*)")
 _GENERIC = (  # (pattern, replacement), applied to every value that is kept
-    (re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), "[email]"),
-    (re.compile(r"[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"), "[token]"),
+    (re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+"), "[email]"),
+    (re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"), "[token]"),
     (re.compile(r"\b[0-9a-fA-F]{32,}\b"), "[hex]"),
     (re.compile(r"\b(?:\d[ -]?){13,19}\b"), "[number]"),
 )
@@ -52,9 +55,9 @@ def scrub_body(body: str, is_attack: IsAttack = _by_rules) -> str:
     body = body[:MAX_INPUT_CHARS]
     try:
         document = json.loads(body)
-    except ValueError:
+        return json.dumps(_scrub_json(document, is_attack), separators=(",", ":"))[:MAX_STORED_CHARS]
+    except (ValueError, RecursionError):  # not JSON, or nested too deeply to walk: scrub it as text
         return scrub_text(body, is_attack)
-    return json.dumps(_scrub_json(document, is_attack), separators=(",", ":"))[:MAX_STORED_CHARS]
 
 
 def _scrub_pair(match: re.Match, is_attack: IsAttack) -> str:

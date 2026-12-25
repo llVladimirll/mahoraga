@@ -113,3 +113,11 @@ def test_non_json_bodies_are_inspected_as_is():
     assert body_parts('{"broken": ') == ['{"broken": ']
     assert body_parts("[]") == ["[]"]
     assert body_parts("123") == ["123"]
+
+
+def test_deeply_nested_json_is_inspected_as_text_not_a_crash():
+    """json.loads raises RecursionError (not ValueError) on 5000 nested arrays; that once crashed the Gate."""
+    nested = "[" * 5000 + "]" * 5000
+    assert body_parts(nested) == [nested]
+    objects = '{"a":' * 200_000 + "1" + "}" * 200_000
+    assert body_parts(objects) == [objects]

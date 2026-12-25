@@ -46,6 +46,25 @@ def build_upstream_headers(request: Request, client_ip: str) -> list[tuple[str, 
     return headers
 
 
+async def read_body(request, limit: int) -> tuple[bytes, bool]:
+    """Read the request body, giving up as soon as it is larger than ``limit`` bytes.
+
+    Returns ``(body, too_large)``. A declared Content-Length over the limit is refused without reading
+    anything; a body without one (chunked) is cut off the moment it passes the limit.
+    """
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > limit:
+        return b"", True
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            return b"", True
+        chunks.append(chunk)
+    return b"".join(chunks), False
+
+
 def inspection_target(request: Request) -> tuple[str, str]:
     """The (path, query) that rules, models and logs should read: the whole request target.
 

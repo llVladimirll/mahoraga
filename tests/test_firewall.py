@@ -131,3 +131,46 @@ def test_exit_guard_can_be_disabled(settings):
     leak = json.dumps({"password": FAKE_HASH}).encode()
     with make_leaky_client(replace(settings, exit_guard_enabled=False), leak) as client:
         assert client.get("/api/Users").status_code == 200
+
+
+# --- request size limit and hostile bodies -----------------------------------------------------------
+
+
+def test_deeply_nested_json_body_does_not_crash_the_gate(settings):
+    with make_client(settings) as client:
+        reply = client.post("/login", content="[" * 5000 + "]" * 5000, headers={"Content-Type": "application/json"})
+    assert reply.status_code == 200 and reply.text == "app"
+
+
+def test_body_over_the_limit_is_refused_with_413_and_logged(settings):
+    small = replace(settings, max_body_bytes=100)
+    with make_client(small) as client:
+        reply = client.post("/upload", content=b"x" * 101)
+        assert reply.status_code == 413 and reply.text == "Request body too large"
+        assert client.post("/upload", content=b"x" * 100).status_code == 200  # exactly at the limit is fine
+    assert ("body-too-large", "blocked") in [(row[1], row[2]) for row in logged_attacks(small)]
+
+
+def test_chunked_body_over_the_limit_is_cut_off_without_a_content_length(settings):
+    small = replace(settings, max_body_bytes=100)
+
+    def chunks():
+        for _ in range(10):
+            yield b"x" * 50
+
+    with make_client(small) as client:
+        assert client.post("/upload", content=chunks()).status_code == 413
+
+
+def test_oversize_requests_still_count_toward_the_rate_limit_but_are_not_strikes(settings):
+    small = replace(settings, max_body_bytes=10, rate_limit_requests=3, ban_after_blocks=1)
+    with make_client(small) as client:
+        codes = [client.post("/upload", content=b"x" * 50).status_code for _ in range(5)]
+        assert codes[:3] == [413, 413, 413] and codes[3:] == [429, 429]  # limited, and never banned (403)
+
+
+def test_a_banned_client_is_refused_before_its_oversize_body_matters(settings):
+    small = replace(settings, max_body_bytes=10, ban_after_blocks=1)
+    with make_client(small) as client:
+        assert client.get("/?q=%27+OR+1%3D1--").status_code == 403
+        assert client.post("/upload", content=b"x" * 50).status_code == 403  # the ban, not the size, answers

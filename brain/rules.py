@@ -43,7 +43,7 @@ RULES: tuple[Rule, ...] = (
     ),
     _rule(  # server-side template injection: arithmetic or internals inside template braces
         "ssti",
-        r"\{\{[^}]{0,80}(?:\d+\s*[*+/-]\s*\d+|__\w+__|\bconfig\b|\bself\b|lipsum|cycler|joiner|namespace|\brequest\b)[^}]{0,80}\}\}"
+        r"\{\{[^}{]{0,80}(?:\d+\s*[*+/-]\s*\d+|__\w+__|\bconfig\b|\bself\b|lipsum|cycler|joiner|namespace|\brequest\b)[^}]{0,80}\}\}"
         r"|[$#]\{\s*\d+\s*[*+/-]\s*\S+\s*\}|<%[=-]?[^%]{1,60}%>",
     ),
     _rule(  # Log4Shell and its obfuscated forms

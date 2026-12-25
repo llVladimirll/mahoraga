@@ -8,7 +8,9 @@ import json
 import re
 from typing import Any
 
-EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+# The lookbehind lets a match start only at the first character of a run. Without it, a long run with no "@"
+# (a base64 blob, say) is retried from every position, which is quadratic and stalls the whole Gate.
+EMAIL = re.compile(r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 
 BCRYPT = re.compile(r"\$2[abxy]\$\d{2}\$[./A-Za-z0-9]{53}")
 # A long hex string is only a password hash when its key says so (an ID or

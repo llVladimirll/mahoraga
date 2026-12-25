@@ -92,7 +92,8 @@ class Firewall:
         return Decision(502, rule)
 
     async def inspect(
-        self, *, client_ip: str, method: str, path: str, query: str, body: bytes, credentials: str = ""
+        self, *, client_ip: str, method: str, path: str, query: str, body: bytes, credentials: str = "",
+        too_large: bool = False,
     ) -> Decision | None:
         """Return a Decision to stop the request, or None to let it through.
 
@@ -103,6 +104,9 @@ class Firewall:
         early = await self._check_ban_and_rate(client_ip, method, path, query, posture)
         if early:
             return early
+        if too_large:  # logged, but not a strike: a big upload is not proof of an attack
+            await self._record(client_ip, method, path, query, "body-too-large", "blocked")
+            return Decision(413, "body-too-large")
         signal = await self._check_decoy_signals(client_ip, method, path, query, body, credentials, posture)
 
         text = body.decode("utf-8", errors="ignore")

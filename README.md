@@ -451,6 +451,13 @@ to turn it off.
 
 ## Known limitations
 
+**Robustness**
+- **Request bodies are capped** (`MAX_BODY_BYTES`, default 256 KiB). Inspecting a body costs CPU on the
+  Gate's single event loop, so before the cap a few 2 MB uploads made a normal request wait about 14 seconds.
+  Larger bodies now get a `413`, are logged as `body-too-large`, still count toward the rate limit, and are not
+  counted as strikes. Raise the limit if your app takes bigger uploads, knowing what it costs.
+- **Deeply nested JSON** (thousands of levels) is inspected as plain text. It used to crash the request with a 500.
+
 **Detection**
 - **The Brain misses things.** On my own hand-written payloads it catches 98% of the known families
   and 100% of the ones I later added rules and training data for, but only about 62% of families it has never seen (no rules, no training data).

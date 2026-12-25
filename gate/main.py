@@ -18,7 +18,7 @@ from gate.config import Settings
 from gate.decoy_client import DecoyUnavailable, RemoteDecoy
 from gate.learned_rules import LearnedRules
 from gate.firewall import Decision, Firewall
-from gate.proxy import forward, inspection_target
+from gate.proxy import forward, inspection_target, read_body
 from memory.attack_log import AttackLog
 from memory.awareness_log import AwarenessLog
 from memory.fast_store import FastStore
@@ -30,7 +30,7 @@ HEALTH_PATH = "/_gate/health"
 def blocked_response(decision: Decision) -> Response:
     """Plain response for a blocked request; never reveals which rule matched."""
     headers = {"Retry-After": str(decision.retry_after)} if decision.retry_after else {}
-    texts = {429: "Too many requests", 502: "Response blocked by Mahoraga"}
+    texts = {413: "Request body too large", 429: "Too many requests", 502: "Response blocked by Mahoraga"}
     text = texts.get(decision.status, "Blocked by Mahoraga")
     return Response(text, status_code=decision.status, headers=headers)
 
@@ -124,7 +124,7 @@ def create_app(
     )
     async def proxy(request: Request) -> Response:
         started = time.perf_counter()
-        body = await request.body()
+        body, too_large = await read_body(request, settings.max_body_bytes)
         client_ip = request.client.host if request.client else "unknown"
         path, query = inspection_target(request)
         decision = await app.state.firewall.inspect(
@@ -134,6 +134,7 @@ def create_app(
             query=query,
             body=body,
             credentials=request.headers.get("authorization", "") + " " + request.headers.get("cookie", ""),
+            too_large=too_large,
         )
         route = "app"
         try:

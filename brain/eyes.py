@@ -82,7 +82,7 @@ def body_parts(body: str) -> list[str]:
     """
     try:
         document = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):  # not JSON, or nested too deeply to parse: inspect it as text
         return [body]
     parts: list[str] = []
     stack = [document]
