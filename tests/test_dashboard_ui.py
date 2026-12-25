@@ -92,7 +92,7 @@ def api_paths_used_by_the_ui() -> set[str]:
     found = set()
     for source in ("api.js", "live.js"):
         text = (FRONTEND / "src" / source).read_text()
-        found |= {re.sub(r"\$\{[^}]*\}", "", match).rstrip("?") for match in re.findall(r"[`'\"](/api/[a-z-]+)", text)}
+        found |= {re.sub(r"\$\{[^}]*\}", "", match).rstrip("?") for match in re.findall(r"[`'\"](/api/[a-z-]+(?:/[a-z-]+)*)", text)}
     return found
 
 
@@ -101,7 +101,8 @@ def test_every_endpoint_the_ui_calls_exists_in_the_service(db):  # noqa: F811
     served = {route.path for route in app.routes if isinstance(route, APIRoute)}
     used = api_paths_used_by_the_ui()
     assert {"/api/login", "/api/logout", "/api/me", "/api/attacks", "/api/stats", "/api/awareness", "/api/wheel",
-            "/api/stream", "/api/decoy-hits"} <= used
+            "/api/stream", "/api/decoy-hits", "/api/decoy/definition", "/api/decoy/schema", "/api/decoy/validate", "/api/decoy/preview",
+            "/api/decoy/versions", "/api/decoy/rollback", "/api/decoy/to-form", "/api/decoy/to-yaml"} <= used
     assert used <= served, used - served
 
 
@@ -212,3 +213,67 @@ def test_the_image_builds_the_ui_in_a_stage_and_ships_no_node():
     assert "COPY --from=ui /static dashboard/static" in service
     assert "rm -rf dashboard/frontend" in service, "the UI's source and lockfile have no business in the running image"
     assert re.search(r"(?m)^USER dashboard", service)
+
+
+# --- the decoy editor (7d) -------------------------------------------------------------------------------
+
+
+def strip_comments(text: str) -> str:
+    return re.sub(r"(?m)(^|\s)//[^\n]*", " ", text)
+
+
+@pytest.mark.parametrize("view", ["decoy.js", "decoyForm.js"])
+def test_the_decoy_views_never_use_the_native_append_that_prints_null(view):
+    """`el.append(null)` puts the text "null" on the page and `el.replaceChildren([a, b])` prints "[object HTMLElement]".
+    The page builder's add() and fill() flatten arrays and skip null, so the views must use those."""
+    code = strip_comments((FRONTEND / "src" / "views" / view).read_text())
+    assert not re.search(r"\.(append|replaceChildren|prepend)\(\s*[^)\s]", code), f"{view}: use add()/fill() from dom.js"
+
+
+def test_the_page_builder_flattens_arrays_and_skips_empty_children():
+    code = (FRONTEND / "src" / "dom.js").read_text()
+    assert "export const add" in code and "export const fill" in code
+    assert "child === undefined || child === null || child === false" in code and "children.flat(Infinity)" in code
+
+
+def test_the_editor_lives_in_a_shadow_root_so_the_csp_never_has_to_be_loosened():
+    """CodeMirror injects <style> elements into the document; the page forbids those. In a shadow root it uses
+    constructable stylesheets, which the policy allows. Taking the shadow root away would break the editor."""
+    code = strip_comments((FRONTEND / "src" / "editor.js").read_text())
+    assert "attachShadow" in code
+    assert "unsafe-inline" not in code and "cspNonce" not in code
+
+
+def test_the_content_security_policy_stays_strict(ui_client):
+    policy = ui_client.get("/").headers["content-security-policy"]
+    assert "style-src 'self'" in policy and "script-src 'self'" in policy
+    assert "unsafe-inline" not in policy and "unsafe-eval" not in policy and "nonce-" not in policy
+
+
+def test_tab_is_not_trapped_inside_the_editor():
+    """A code editor that binds Tab to indent leaves a keyboard user unable to leave it."""
+    code = strip_comments((FRONTEND / "src" / "editor.js").read_text())
+    assert "indentWithTab" not in code
+
+
+def test_the_editor_is_labelled_for_screen_readers_and_each_error_is_reachable_without_a_mouse():
+    editor = (FRONTEND / "src" / "editor.js").read_text()
+    view = (FRONTEND / "src" / "views" / "decoy.js").read_text()
+    assert "aria-label" in editor and "label" in editor
+    assert "class: 'link-btn', type: 'button'" in view, "errors in the list are real buttons"
+    assert "aria-live" in view, "a new result is announced"
+
+
+def test_nothing_the_editor_shows_comes_from_a_string_that_could_be_markup():
+    """The definition text, versions' notes and the preview body are all user-typed or generated; they only ever become text nodes."""
+    for name in ("decoy.js", "decoyForm.js"):
+        code = strip_comments((FRONTEND / "src" / "views" / name).read_text())
+        assert "innerHTML" not in code and "insertAdjacentHTML" not in code and "dangerouslySet" not in code, name
+
+
+def test_form_output_uses_the_style_of_the_shipped_definition():
+    from dashboard.decoy_check import check, to_text
+    text = to_text({"app": "d", "fallback": 404, "traps": ["/x-{hex}"],
+                    "endpoints": [{"path": "/a", "response": {"type": "list", "count": [2, 5], "item": {"id": {"type": "int", "range": [1, 100]}}}}]})
+    assert "traps:\n  - /x-{hex}" in text and "range: [1, 100]" in text and "count: [2, 5]" in text and "fallback: 404" in text
+    assert check(text).ok

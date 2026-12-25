@@ -312,6 +312,53 @@ def check(text: str) -> Report:
     return report
 
 
+def to_document(text: str) -> tuple[dict | None, list[Issue]]:
+    """The definition as plain data for the form, plus whatever the schema objects to (the form can help fix it).
+
+    ``None`` means the text cannot be shown as a form at all: it is not valid YAML, breaks a safety rule, or is not a mapping.
+    """
+    document, node, issues = load(text)
+    if issues:
+        return None, issues
+    if not isinstance(document, dict):
+        return None, [Issue("schema", "a definition must be a mapping", 1, 1)]
+    try:
+        parse_definition(document)
+    except DefinitionError as error:
+        position = locate(node, str(error)) if node is not None else None
+        issues = [Issue("schema", str(error), *(position or (None, None)))]
+    return document, issues
+
+
+class _Dumper(yaml.SafeDumper):
+    """The style of the shipped definition: lists indented under their key, and short number lists on one line."""
+
+    def increase_indent(self, flow=False, indentless=False):  # noqa: ANN001 - PyYAML's signature
+        return super().increase_indent(flow, False)
+
+
+def _represent_list(dumper: yaml.SafeDumper, items: list) -> yaml.Node:
+    numbers = 0 < len(items) <= 4 and all(isinstance(i, (int, float)) and not isinstance(i, bool) for i in items)
+    return dumper.represent_sequence("tag:yaml.org,2002:seq", items, flow_style=True if numbers else None)
+
+
+_Dumper.add_representer(list, _represent_list)
+
+
+def to_text(document: object) -> str:
+    """YAML for a definition the form built. Raises ``ValueError`` if it cannot be written back faithfully."""
+    if not isinstance(document, dict):
+        raise ValueError("a definition must be a mapping")
+    try:
+        text = yaml.dump(document, Dumper=_Dumper, sort_keys=False, allow_unicode=True, default_flow_style=False, width=100)
+    except (yaml.YAMLError, RecursionError) as error:
+        raise ValueError(f"cannot be written as YAML: {error}") from error
+    reread, _, issues = load(text)
+    if issues or reread != document:
+        raise ValueError("the form's content does not survive being written as YAML" + (f": {issues[0].message}" if issues else ""))
+    return text
+
+
 def preview(text: str, method: str, path: str) -> dict:
     """What the decoy would answer to ``method path``, using ``text`` (not necessarily saved)."""
     report = Report()

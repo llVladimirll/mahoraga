@@ -3,10 +3,11 @@
 
 export class AuthError extends Error {}
 export class ApiError extends Error {
-  constructor(message, status, retryAfter) {
+  constructor(message, status, retryAfter, detail) {
     super(message);
     this.status = status;
     this.retryAfter = retryAfter;
+    this.detail = detail; // the service's structured answer (a 422 report, a 409 with the current version), if it sent one
   }
 }
 
@@ -34,7 +35,8 @@ async function request(path, { method = 'GET', body } = {}) {
   if (!response.ok) {
     let detail = response.statusText;
     try { detail = (await response.json()).detail || detail; } catch { /* not JSON */ }
-    throw new ApiError(typeof detail === 'string' ? detail : 'request failed', response.status, response.headers.get('Retry-After'));
+    const text = typeof detail === 'string' ? detail : (detail && typeof detail.message === 'string' ? detail.message : 'request failed');
+    throw new ApiError(text, response.status, response.headers.get('Retry-After'), typeof detail === 'object' ? detail : undefined);
   }
   return response.json();
 }
@@ -64,4 +66,15 @@ export const api = {
   decoyHits: () => request('/api/decoy-hits'),
   awareness: () => request('/api/awareness'),
   wheel: () => request('/api/wheel'),
+
+  // The decoy definition: read, check, preview, save and roll back. Everything that changes anything needs the CSRF token.
+  decoyDefinition: () => request('/api/decoy/definition'),
+  decoySchema: () => request('/api/decoy/schema'),
+  decoyValidate: (text) => request('/api/decoy/validate', { method: 'POST', body: { text } }),
+  decoyPreview: (text, method, path) => request('/api/decoy/preview', { method: 'POST', body: { text, method, path } }),
+  decoySave: (text, note, baseVersion) => request('/api/decoy/definition', { method: 'POST', body: { text, note, base_version: baseVersion } }),
+  decoyVersion: (version) => request(`/api/decoy/versions/${encodeURIComponent(version)}`),
+  decoyRollback: (version, baseVersion) => request('/api/decoy/rollback', { method: 'POST', body: { version, base_version: baseVersion } }),
+  decoyToForm: (text) => request('/api/decoy/to-form', { method: 'POST', body: { text } }),
+  decoyToYaml: (document) => request('/api/decoy/to-yaml', { method: 'POST', body: { document } }),
 };

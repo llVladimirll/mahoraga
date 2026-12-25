@@ -13,9 +13,10 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from dashboard.decoy_check import PreviewError, check, preview
+from dashboard.decoy_check import PreviewError, Report, check, preview, to_document, to_text
 from dashboard.decoy_store import Conflict, DecoyConfigStore, StoreUnavailable, UnknownVersion
-from decoy.schema import MAX_FILE_BYTES, METHODS
+from decoy.fakedata import KINDS
+from decoy.schema import FALLBACKS, MAX_FILE_BYTES, MAX_LIST_ITEMS, MAX_TABLE_ROWS, METHODS, STATIC_TYPES
 
 log = logging.getLogger("dashboard.decoy")
 
@@ -29,6 +30,10 @@ class Definition(BaseModel):
 class Save(Definition):
     note: str = Field("", max_length=400)
     base_version: int = Field(ge=0)
+
+
+class Document(BaseModel):
+    document: dict
 
 
 class Rollback(BaseModel):
@@ -80,6 +85,27 @@ def register(app: FastAPI, *, store: DecoyConfigStore, shipped: Path, current_se
             return {"text": text, "source": source, "version": store.current_version(), "writable": store.writable(),
                     "versions": [v.as_dict() for v in store.versions()[:20]], "report": check(text).as_dict()}
         return await asyncio.to_thread(storage, load)
+
+    @app.get("/api/decoy/schema")
+    async def schema(_=Depends(current_session)) -> dict:
+        """What the form may offer, taken from the validator itself so the two cannot drift apart."""
+        return {"kinds": sorted(KINDS - {"sequence"}), "methods": sorted(METHODS), "fallbacks": list(FALLBACKS),
+                "static_types": sorted(STATIC_TYPES), "max_bytes": MAX_FILE_BYTES, "max_list_items": MAX_LIST_ITEMS,
+                "max_table_rows": MAX_TABLE_ROWS}
+
+    @app.post("/api/decoy/to-form", dependencies=[Depends(small_body)])
+    async def to_form(body: Definition, _=Depends(checked_session)) -> dict:
+        document, issues = await asyncio.to_thread(to_document, body.text)
+        if document is None:
+            raise invalid(Report(errors=issues))
+        return {"document": document, "problems": [i.as_dict() for i in issues]}
+
+    @app.post("/api/decoy/to-yaml", dependencies=[Depends(small_body)])
+    async def to_yaml(body: Document, _=Depends(checked_session)) -> dict:
+        try:
+            return {"text": await asyncio.to_thread(to_text, body.document)}
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail={"message": str(error)}) from error
 
     @app.post("/api/decoy/validate", dependencies=[Depends(small_body)])
     async def validate(body: Definition, _=Depends(checked_session)) -> dict:

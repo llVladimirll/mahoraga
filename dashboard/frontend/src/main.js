@@ -4,6 +4,7 @@ import './style.css';
 import { api, AuthError, setAuthLostHandler } from './api.js';
 import { h } from './dom.js';
 import { mountLogin } from './views/login.js';
+import { mountDecoy } from './views/decoy.js';
 import { mountMonitor } from './views/monitor.js';
 import { mountWheel } from './views/wheel.js';
 
@@ -11,6 +12,7 @@ const app = document.getElementById('app');
 const ROUTES = [
   { hash: '#/', label: 'Monitor', title: 'Monitor', mount: mountMonitor },
   { hash: '#/wheel', label: 'Wheel', title: 'The Wheel', mount: mountWheel },
+  { hash: '#/decoy', label: 'Decoy', title: 'Decoy', mount: mountDecoy },
 ];
 const THEMES = ['auto', 'light', 'dark'];
 

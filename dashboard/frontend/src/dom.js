@@ -46,3 +46,13 @@ export const s = (tag, attrs, ...children) => {
 };
 
 export const clear = (node) => node.replaceChildren();
+
+/** Add children to `parent`. Unlike the native append, arrays are flattened and null/undefined/false are skipped
+ *  (the native one would put the text "null" on the page, and turn an array into "[object HTMLElement]"). */
+export const add = (parent, ...children) => append(parent, children);
+
+/** Replace everything in `parent` with `children`, with the same rules as `add`. */
+export const fill = (parent, ...children) => {
+  parent.replaceChildren();
+  return append(parent, children);
+};

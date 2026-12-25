@@ -33,7 +33,7 @@ Awareness (in the Gate): calm / alert / critical from recent hostile events -> s
 | 4 | Brain | normaliser (Eyes), pattern model, anomaly detector |
 | 5 | Decoy | fake-data honeypot described by a YAML definition; traps and honeytokens |
 | 6 | Wheel | learns rules and models from confirmed attackers; awareness levels |
-| 7 | Dashboard | in progress: login, live attack monitor and Wheel view (web UI); decoy editor next |
+| 7 | Dashboard | in progress: login, live attack monitor, Wheel view and the decoy editor (YAML with a checker, form, preview, diff, versions); docs and final checks next |
 | 8 | Kernel reflexes (eBPF) | not started, optional |
 
 ## Run the lab
@@ -495,7 +495,7 @@ to turn it off.
   blindly would bypass the rules, so it is left out until frames can be inspected.
 - **Models are Python pickles.** Keep `data/models` private and writable only by the Wheel.
 - **This is a lab, not a hardened product.** There is no TLS, no authentication on `wheel.manage`
-  (it needs Redis and `data/` access), and no dashboard yet.
+  (it needs Redis and `data/` access). The dashboard has one admin password and no user accounts.
 
 ## Future work
 

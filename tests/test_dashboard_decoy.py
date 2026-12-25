@@ -589,6 +589,79 @@ def test_a_missing_shipped_definition_is_a_503_not_a_crash(db, tmp_path):  # noq
         assert client.get("/api/decoy/definition").status_code == 503
 
 
+# --- what the form needs: choices, and YAML <-> data ------------------------------------------------------
+
+
+def test_the_form_gets_its_choices_from_the_validator(dclient, token):
+    from decoy.fakedata import KINDS
+    answer = dclient.get("/api/decoy/schema").json()
+    assert set(answer["kinds"]) == KINDS - {"sequence"} and "email" in answer["kinds"] and "sequence" not in answer["kinds"]
+    assert answer["fallbacks"] == ["mimic", "404"] and "GET" in answer["methods"] and answer["static_types"] == ["html", "text"]
+    assert answer["max_bytes"] == MAX_FILE_BYTES
+    log_out = TestClient(dclient.app)
+    assert log_out.get("/api/decoy/schema").status_code == 401
+
+
+def test_the_shipped_definition_opens_as_a_form_without_problems(dclient, token):
+    answer = post(dclient, "/api/decoy/to-form", token, {"text": SHIPPED.read_text()}).json()
+    assert answer["problems"] == [] and len(answer["document"]["endpoints"]) >= 10
+    assert {"collections", "armed_traps"} <= set(answer["document"]), "what the form does not edit is still there"
+
+
+def test_a_definition_with_schema_errors_still_opens_so_the_form_can_fix_it(dclient, token):
+    answer = post(dclient, "/api/decoy/to-form", token, {"text": BAD_TYPE}).json()
+    assert answer["document"]["app"] == "demo" and answer["problems"][0]["line"] == lines(BAD_TYPE, "price:")
+
+
+@pytest.mark.parametrize("text", ["app: [unclosed", "- a\n- list\n", "", "a: &x 1\nb: *x\n", "a: 1\na: 2\n"])
+def test_text_that_cannot_be_a_form_is_refused_with_the_reason(dclient, token, text):
+    answer = post(dclient, "/api/decoy/to-form", token, {"text": text})
+    assert answer.status_code == 422 and answer.json()["detail"]["report"]["errors"]
+
+
+def test_a_form_becomes_yaml_that_passes_the_checks(dclient, token):
+    document = {"app": "demo", "fallback": "404", "traps": ["/admin/export-{hex}"],
+                "endpoints": [{"path": "/api/items", "response": {"type": "list", "count": [2, 4], "item": {"id": "int", "n": "name"}}}]}
+    text = post(dclient, "/api/decoy/to-yaml", token, {"document": document}).json()["text"]
+    assert check(text).ok and yaml.safe_load(text) == document and text.endswith("\n")
+    assert text.index("app:") < text.index("fallback:") < text.index("endpoints:"), "the order the form chose is kept"
+
+
+def test_the_whole_shipped_definition_survives_form_and_back(dclient, token):
+    document = post(dclient, "/api/decoy/to-form", token, {"text": SHIPPED.read_text()}).json()["document"]
+    text = post(dclient, "/api/decoy/to-yaml", token, {"document": document}).json()["text"]
+    assert yaml.safe_load(text) == yaml.safe_load(SHIPPED.read_text()) and check(text).ok
+
+
+def test_strings_that_yaml_would_misread_stay_strings(dclient, token):
+    tricky = {"app": "yes", "fallback": "404", "headers": {"X-A": "null", "X-B": "123", "X-C": "on", "X-D": "a: b", "X-E": "#hash", "X-F": "é — ✓"},
+              "endpoints": []}
+    text = post(dclient, "/api/decoy/to-yaml", token, {"document": tricky}).json()["text"]
+    assert yaml.safe_load(text) == tricky
+
+
+@pytest.mark.parametrize("document", [[1, 2], "text", 3, None])
+def test_only_a_mapping_can_become_a_definition(dclient, token, document):
+    assert post(dclient, "/api/decoy/to-yaml", token, {"document": document}).status_code == 422
+
+
+def test_absurdly_nested_data_is_refused_not_a_crash(dclient, token):
+    deep = current = {}
+    for _ in range(3000):
+        current["x"] = {}
+        current = current["x"]
+    answer = dclient.post("/api/decoy/to-yaml", content=json.dumps({"document": deep}), headers={CSRF_HEADER: token, "content-type": "application/json"})
+    assert answer.status_code in (413, 422)
+    assert dclient.get("/api/health").status_code == 200
+
+
+def test_the_converters_need_the_csrf_token_and_a_login(dclient):
+    for path, body in (("/api/decoy/to-form", {"text": "a: 1"}), ("/api/decoy/to-yaml", {"document": {"a": 1}})):
+        assert dclient.post(path, json=body).status_code == 401
+    log_in(dclient)
+    assert dclient.post("/api/decoy/to-yaml", json={"document": {"a": 1}}).status_code == 403
+
+
 # --- the whole chain: save in the dashboard, served by the decoy ---------------------------------------
 
 
