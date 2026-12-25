@@ -304,10 +304,11 @@ class Firewall:
         verdict: str | None = None,
         anomaly: float | None = None,
     ) -> None:
+        session = self._watch.session_for(client_ip) if self._watch is not None else None
         await asyncio.to_thread(
             self._attacks.record,
             client_ip=client_ip, method=method, path=path, query=query,
-            rule=rule, action=action, score=score, verdict=verdict, anomaly=anomaly,
+            rule=rule, action=action, score=score, verdict=verdict, anomaly=anomaly, session=session,
         )
 
 

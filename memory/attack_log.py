@@ -18,11 +18,12 @@ CREATE TABLE IF NOT EXISTS attacks (
     action    TEXT NOT NULL,
     score     REAL,
     verdict   TEXT,
-    anomaly   REAL
+    anomaly   REAL,
+    session   TEXT
 )
 """
 # Columns added after the first release; older databases are upgraded in place.
-ADDED_COLUMNS = {"score": "REAL", "verdict": "TEXT", "anomaly": "REAL"}
+ADDED_COLUMNS = {"score": "REAL", "verdict": "TEXT", "anomaly": "REAL", "session": "TEXT"}
 
 
 class AttackLog:
@@ -36,6 +37,8 @@ class AttackLog:
             for column, kind in ADDED_COLUMNS.items():
                 if column not in existing:
                     conn.execute(f"ALTER TABLE attacks ADD COLUMN {column} {kind}")
+            # The Wheel joins attack rows to decoy samples by this opaque session id.
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_attacks_session ON attacks (session)")
             conn.commit()
 
     def _connect(self) -> sqlite3.Connection:
@@ -53,11 +56,13 @@ class AttackLog:
         score: float | None = None,
         verdict: str | None = None,
         anomaly: float | None = None,
+        session: str | None = None,
     ) -> None:
+        """Append one row. ``session`` is the opaque decoy session id for this client, if known."""
         with closing(self._connect()) as conn:
             conn.execute(
-                "INSERT INTO attacks (ts, client_ip, method, path, query, rule, action, score, verdict, anomaly)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO attacks (ts, client_ip, method, path, query, rule, action, score, verdict, anomaly, session)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     datetime.now(timezone.utc).isoformat(),
                     client_ip,
@@ -69,6 +74,7 @@ class AttackLog:
                     score,
                     verdict,
                     anomaly,
+                    session,
                 ),
             )
             conn.commit()

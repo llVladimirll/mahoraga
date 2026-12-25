@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS samples (
     anomaly REAL
 )
 """
+INDEX = "CREATE INDEX IF NOT EXISTS idx_samples_session ON samples (session)"
 
 
 class SampleStore:
@@ -32,6 +33,7 @@ class SampleStore:
         self._path = path
         with closing(self._connect()) as conn:
             conn.execute(SCHEMA)
+            conn.execute(INDEX)
             conn.commit()
 
     def _connect(self) -> sqlite3.Connection:
