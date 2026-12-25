@@ -24,27 +24,7 @@ from brain.eyes import body_parts
 from brain.rules import match_request
 from gate.config import Settings
 from gate.main import create_app
-from scripts.eval_corpus import ADDED, BENIGN_ODD, KNOWN, UNSEEN
-
-SEARCH = "/rest/products/search"
-LOGIN = "/rest/user/login"
-
-
-def attack_requests(corpus: dict[str, tuple[str, ...]]):
-    """Each payload is sent twice: in a query parameter and in a JSON body."""
-    for family, payloads in corpus.items():
-        for payload in payloads:
-            yield family, "GET", SEARCH, f"q={quote(payload, safe='')}", ""
-            yield family, "POST", LOGIN, "", json.dumps({"email": payload, "password": "x"})
-
-
-def odd_normal_requests():
-    """Unusual-looking but harmless input, in a query parameter and in a JSON body."""
-    for text in BENIGN_ODD:
-        if "\n" not in text:  # a line break in a URL query is treated as header injection
-            yield "odd", "GET", SEARCH, f"q={quote(text, safe='')}", ""
-        yield "odd", "POST", "/api/Feedbacks", "", json.dumps({"comment": text, "rating": 4})
-
+from scripts.eval_corpus import ADDED, KNOWN, SEARCH, UNSEEN, attack_requests, odd_normal_requests
 
 def normal_requests(log: Path, own_attacks: set[tuple[str, str]]):
     """Distinct requests the app really answered with 2xx/3xx, minus my own attack tests."""

@@ -280,12 +280,62 @@ rule can never be slow or catastrophic, even if someone tampered with Redis. Any
 not fit that format, or is too short to be a real rule, is ignored with a warning.
 
 See and remove rules by hand: `docker compose run --rm wheel python -m wheel.manage list` and
-`... remove RULE_ID`.
+`... remove RULE_ID`. Other commands (`models`, `rollback`) are described below.
 
 **Limits.** The rules are crude: literal fragments, not understanding. The safety check is only
 as good as its corpus of normal traffic, which is why rules expire and a turn can add only a few.
 A family seen from a single attacker can still produce a rule (bounded by the per-session cap and
 the safety check); raise `WHEEL_MIN_FAMILY_SIZE` if that worries you.
+
+### Retraining and the promotion exam
+
+A rule is an instant patch. When enough has been confirmed (`WHEEL_MIN_RETRAIN_SAMPLES`, default
+20 samples with input) and the cooldown has passed (`WHEEL_RETRAIN_COOLDOWN_HOURS`, default 6,
+counted from the last attempt whether it succeeded or not), the Wheel also **retrains the model**:
+
+1. **A candidate is trained**, never over the live model. It is the same kind as the model in use
+   and learns from the generated training data plus the confirmed samples (and the examples kept
+   from earlier families, so nothing is forgotten when samples age out of the window). A quarter of
+   the confirmed samples, chosen by a hash of their content, are held out of training for the exam.
+   The anomaly detector learns only from normal traffic, so it is copied unchanged.
+2. **The exam.** The candidate is compared with the model in use, each judged by its own saved
+   threshold. It is promoted only if **all** of these hold:
+   - *normal traffic*: its false-positive rate on generated normal requests it has never seen rises
+     by at most `WHEEL_MAX_FPR_INCREASE` (0.002);
+   - *harmless input*: at most `WHEEL_MAX_EXTRA_ODD_FLAGS` (1) more odd-but-harmless requests and real,
+     never-confirmed decoy requests are flagged than before;
+   - *old-attack replay*: recall on the hand-written known, added and unseen payloads and on families
+     learned earlier falls by at most `WHEEL_MAX_RECALL_DROP` (0.01);
+   - *something learned*: recall on the held-out confirmed attacks rises by at least `WHEEL_MIN_GAIN` (0.1).
+3. **The swap.** A passing candidate is written to `data/models/versions/N/` in full, then `current`
+   is switched to it in one atomic step. The Gate checks every `MODEL_RELOAD_SECONDS` (15; 0 turns it
+   off) and loads the new models **without a restart**. A model that cannot be read never replaces one
+   that works. The original files in `data/models/` are never touched.
+4. **A failed exam changes nothing.** The live model stays, the staging folder is deleted, and the
+   attempt is recorded with every check that failed (`wheel_models` table, and the turn summary).
+5. **Rules that are no longer needed are retired.** Once the new model flags at least
+   `WHEEL_RETIRE_COVERAGE` (0.8) of a rule's stored examples, the rule is removed early, **but only
+   when `BRAIN_MODE=enforce`**: in shadow mode the model only logs, so the rule is the only thing
+   blocking that family and must stay.
+
+`python -m wheel.manage models` shows the versions and recent attempts, and `rollback` goes back one
+version (and finally to the original models). Versions beyond `WHEEL_KEEP_VERSIONS` (5) are deleted,
+never the one in use.
+
+**What the exam shows in practice.** With the shipped model, a candidate that learned an unseen
+family (format-string payloads, 0% to 100% recall on held-out samples) was **rejected** when
+trained with each sample repeated 10 times: it also flagged 8 more harmless inputs such as
+`50% off` and `Tom & Jerry`, because punctuation-heavy text started to look suspicious. Repeating
+each sample once (`WHEEL_LEARN_WEIGHT=1`, the default) passed 3 of 5 unseen families, with the same
+100% recall on held-out samples. I picked that default after seeing those numbers, and the odd-input
+corpus is part of the exam, so treat 3 of 5 as indicative, not as a measurement on independent data.
+A rejection is the exam doing its job: the old model stays and the learned rule keeps protecting.
+
+**Limits.** The exam is only as good as its corpora: generated normal traffic and a short hand-written
+list of odd inputs are not your real users. Held-out recall is measured on samples that resemble the
+ones it trained on (same attacker, same family), so it shows the model learned the family, not that it
+generalises to variants an attacker has not tried yet. One attacker who earns a trap hit still
+supplies the confirmed samples, bounded by the per-session cap and the exam.
 
 ## Exit Guard
 

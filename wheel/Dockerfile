@@ -9,6 +9,8 @@ COPY wheel/requirements.txt wheel/requirements.txt
 RUN pip install --no-cache-dir -r wheel/requirements.txt
 
 COPY brain/ brain/
+# The promotion exam replays the hand-written attack corpora (only this file, not the Gate-bound scripts).
+COPY scripts/__init__.py scripts/eval_corpus.py scripts/
 COPY wheel/ wheel/
 
 # Same uid as the Gate, so it can read and write the shared data folder.

@@ -1,22 +1,42 @@
-"""Look at and remove learned rules: ``python -m wheel.manage list`` or ``remove RULE_ID``."""
+"""Look at and control what the Wheel has learned.
+
+    python -m wheel.manage list              active learned rules and when they expire
+    python -m wheel.manage remove RULE_ID    deactivate one rule immediately
+    python -m wheel.manage models            model versions and recent retraining attempts
+    python -m wheel.manage rollback          go back one model version (or to the original models)
+"""
 
 import argparse
+import json
 import sys
 
 from redis import Redis
 
 from wheel.config import WheelSettings
+from wheel.modelstore import ModelStore
 from wheel.rulestore import RuleStore
+from wheel.turns import TurnLog
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Manage the rules the Wheel has learned.")
+    parser = argparse.ArgumentParser(description="Manage what the Wheel has learned.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list", help="show active rules and when they expire")
     remove = commands.add_parser("remove", help="deactivate one rule immediately")
     remove.add_argument("rule_id")
+    commands.add_parser("models", help="show model versions and recent retraining attempts")
+    commands.add_parser("rollback", help="switch back to the previous model version, or to the original models")
     args = parser.parse_args(argv)
-    store = RuleStore(Redis.from_url(WheelSettings.from_env().redis_url, socket_timeout=5))
+    settings = WheelSettings.from_env()
+    if args.command == "models":
+        return _models(settings)
+    if args.command == "rollback":
+        return _rollback(settings)
+    return _rules(settings, args)
+
+
+def _rules(settings: WheelSettings, args: argparse.Namespace) -> int:
+    store = RuleStore(Redis.from_url(settings.redis_url, socket_timeout=5))
     if args.command == "list":
         rules = store.active()
         for rule_id, rule in sorted(rules.items()):
@@ -29,6 +49,31 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     print(f"no active rule {args.rule_id}", file=sys.stderr)
     return 1
+
+
+def _models(settings: WheelSettings) -> int:
+    store = ModelStore(settings.model_dir)
+    current = store.current_version()
+    print("in use:", "the original models" if current is None else f"version {current}")
+    print("versions:", ", ".join(map(str, store.versions())) or "none")
+    attempts = TurnLog(settings.sqlite_path).models(limit=10)
+    for row in attempts:
+        failures = json.loads(row["failures"])
+        detail = f"version {row['version']}" if row["version"] else "; ".join(failures)
+        print(f"  turn {row['turn']:>3}  {row['created_at'][:19]}  {row['status']:<9} {detail}")
+    if not attempts:
+        print("no retraining attempts yet")
+    return 0
+
+
+def _rollback(settings: WheelSettings) -> int:
+    try:
+        now_in_use = ModelStore(settings.model_dir).rollback()
+    except ValueError as error:
+        print(error, file=sys.stderr)
+        return 1
+    print(f"rolled back to {now_in_use} (the Gate picks it up within seconds)")
+    return 0
 
 
 if __name__ == "__main__":

@@ -1,8 +1,8 @@
 """Run the Wheel: ``python -m wheel.run`` for one turn, ``--every MINUTES`` to keep turning.
 
 A turn reads what the decoy caught, keeps only what is confirmed hostile, groups it into attack
-families and activates an instant, expiring rule for each family that has a safe one. (Retraining
-and the promotion exam are added on top of this.)
+families and activates an instant, expiring rule for each family that has a safe one. Then, when enough is confirmed,
+it retrains a candidate model and promotes it only if it passes the exam (see ``wheel.models``).
 """
 
 import argparse
@@ -18,10 +18,12 @@ from wheel.config import WheelSettings
 from wheel.confirm import Collection, collect
 from wheel.families import cluster, has_payload
 from wheel.minirules import build_for_family
+from wheel.models import retrain_if_due
 from wheel.rulestore import RuleStore
 from wheel.turns import TurnLog
 
 log = logging.getLogger("wheel")
+MAX_EXAMPLES = 8  # per rule
 
 
 def run_turn(
@@ -38,6 +40,7 @@ def run_turn(
         collection = collect(settings, now)
         store = store or RuleStore(Redis.from_url(settings.redis_url, socket_timeout=5))
         learning = learn(collection, store, turns, turn, settings, now)
+        learning["model"] = retrain_if_due(collection, store, turns, turn, settings, now)
     except Exception as error:
         turns.finish(turn, "failed", {"error": f"{type(error).__name__}: {error}"})
         raise
@@ -72,11 +75,18 @@ def learn(
             else:
                 new += 1
             store.activate(rule.id, rule.pattern, settings.rule_ttl, turn)
-            turns.remember_rule(turn, rule.id, rule.pattern, rule.family_size, rule.covers, now + settings.rule_ttl)
+            turns.remember_rule(turn, rule.id, rule.pattern, rule.family_size, rule.covers, now + settings.rule_ttl,
+                                _examples(family))
     return {
         "payload_samples": len(payload), "families": len(families), "normal_requests": len(normal),
         "rules_new": new, "rules_refreshed": refreshed, "rejected": dict(rejected),
     }
+
+
+def _examples(family: list) -> list[dict[str, str]]:
+    """A few of the family's (scrubbed) requests, kept so the family is remembered after the samples age out."""
+    chosen = {(s.path, s.query, s.body) for s in family}
+    return [{"path": p, "query": q, "body": b} for p, q, b in sorted(chosen)[:MAX_EXAMPLES]]
 
 
 def main(argv: list[str] | None = None) -> int:

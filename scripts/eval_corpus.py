@@ -6,6 +6,8 @@ the training data, to show what the models do with attacks they were not taught.
 
 import base64
 import json
+from collections.abc import Iterator
+from urllib.parse import quote
 
 KNOWN: dict[str, tuple[str, ...]] = {
     "sqli": (
@@ -100,3 +102,34 @@ BENIGN_ODD: tuple[str, ...] = (
     "Is this vegan? (yes/no)", "bundle: 2 x apple + 1 x banana = 3 items", "Ünïcödé tëxt ✓ 日本語",
     "path: /home/user/notes.txt", "{ \"a\": [1, 2, 3] }", "mailto:support@example.com?subject=Hi",
 )
+
+
+SEARCH = "/rest/products/search"
+LOGIN = "/rest/user/login"
+
+Request = tuple[str, str, str]  # path, query, body
+
+
+def attack_requests(corpus: dict[str, tuple[str, ...]]) -> Iterator[tuple[str, str, str, str, str]]:
+    """Each payload is sent twice: in a query parameter and in a JSON body.
+
+    Yields ``(family, method, path, query, body)``.
+    """
+    for family, payloads in corpus.items():
+        for payload in payloads:
+            yield family, "GET", SEARCH, f"q={quote(payload, safe='')}", ""
+            yield family, "POST", LOGIN, "", json.dumps({"email": payload, "password": "x"})
+
+
+def odd_normal_requests() -> Iterator[tuple[str, str, str, str, str]]:
+    """Unusual-looking but harmless input, in a query parameter and in a JSON body."""
+    for text in BENIGN_ODD:
+        if "\n" not in text:  # a line break in a URL query is treated as header injection
+            yield "odd", "GET", SEARCH, f"q={quote(text, safe='')}", ""
+        yield "odd", "POST", "/api/Feedbacks", "", json.dumps({"comment": text, "rating": 4})
+
+
+def as_requests(rows: Iterator[tuple[str, str, str, str, str]]) -> list[Request]:
+    """Drop the family and method: what a model scores is the path, query and body."""
+    return [(path, query, body) for _, _, path, query, body in rows]
+
