@@ -1,0 +1,9 @@
+# Keep the build context small and keep local secrets and data out of every image.
+.git
+.venv
+.env
+data/
+**/node_modules
+dashboard/static
+**/__pycache__
+.pytest_cache

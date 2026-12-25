@@ -1,0 +1,16 @@
+{
+  "name": "mahoraga-dashboard",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Web UI for the Mahoraga dashboard. Plain JavaScript; Vite only bundles it.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "test": "node --test test/*.test.js"
+  },
+  "license": "MIT",
+  "devDependencies": {
+    "vite": "8.4.6"
+  }
+}

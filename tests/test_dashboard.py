@@ -1,6 +1,7 @@
 """The dashboard (7a): login and its limits, what it may read, and that it cannot be turned against its user."""
 
 import json
+import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
@@ -292,7 +293,9 @@ def test_every_response_carries_the_security_headers(client):
 
 def test_the_page_itself_gets_the_headers_too(client):
     page = client.get("/")
-    assert page.status_code == 200 and "content-security-policy" in page.headers and "<script" not in page.text.lower()
+    assert page.status_code == 200 and "content-security-policy" in page.headers
+    # The built UI loads its own bundle with <script src>; what the CSP forbids, and the page must not need, is inline script.
+    assert not re.search(r"<script(?![^>]*\bsrc=)", page.text.lower())
 
 
 def test_the_docs_pages_that_describe_the_api_are_not_served(client):
