@@ -21,6 +21,7 @@ from gate.firewall import Decision, Firewall
 from gate.proxy import forward, inspection_target, read_body
 from memory.attack_log import AttackLog
 from memory.awareness_log import AwarenessLog
+from memory.exemptions import Exemptions
 from memory.fast_store import FastStore
 from memory.samples import SampleStore
 
@@ -101,7 +102,7 @@ def create_app(
             settings, FastStore(redis_client), AttackLog(settings.sqlite_path), models,
             watch or load_watch(settings), SampleStore(settings.sqlite_path),
             LearnedRules(redis_client, settings.learned_rules_refresh_seconds),
-            level_tracker,
+            level_tracker, Exemptions(redis_client),
         )
         app.state.decoy = decoy or (
             RemoteDecoy(settings.decoy_url, settings.decoy_timeout) if settings.decoy_mode == "on" else None

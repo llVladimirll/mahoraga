@@ -5,6 +5,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 
 MAX_FIELD_CHARS = 2_000
+MAX_DETAIL_CHARS = 200
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS attacks (
@@ -19,11 +20,18 @@ CREATE TABLE IF NOT EXISTS attacks (
     score     REAL,
     verdict   TEXT,
     anomaly   REAL,
-    session   TEXT
+    session   TEXT,
+    fingerprint TEXT,
+    detail    TEXT
 )
 """
 # Columns added after the first release; older databases are upgraded in place.
-ADDED_COLUMNS = {"score": "REAL", "verdict": "TEXT", "anomaly": "REAL", "session": "TEXT"}
+ADDED_COLUMNS = {
+    "score": "REAL", "verdict": "TEXT", "anomaly": "REAL", "session": "TEXT",
+    # What the dashboard's "mark as normal" button needs, for a request the Brain flagged: a name for it
+    # (``brain.exempt.fingerprint``) and a scrubbed, shortened view of what it carried.
+    "fingerprint": "TEXT", "detail": "TEXT",
+}
 
 
 class AttackLog:
@@ -59,12 +67,14 @@ class AttackLog:
         verdict: str | None = None,
         anomaly: float | None = None,
         session: str | None = None,
+        fingerprint: str | None = None,
+        detail: str | None = None,
     ) -> None:
         """Append one row. ``session`` is the opaque decoy session id for this client, if known."""
         with closing(self._connect()) as conn:
             conn.execute(
-                "INSERT INTO attacks (ts, client_ip, method, path, query, rule, action, score, verdict, anomaly, session)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO attacks (ts, client_ip, method, path, query, rule, action, score, verdict, anomaly, session,"
+                " fingerprint, detail) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     datetime.now(timezone.utc).isoformat(),
                     client_ip,
@@ -77,6 +87,8 @@ class AttackLog:
                     verdict,
                     anomaly,
                     session,
+                    fingerprint,
+                    detail[:MAX_DETAIL_CHARS] if detail else None,
                 ),
             )
             conn.commit()

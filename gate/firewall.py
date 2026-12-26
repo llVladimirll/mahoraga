@@ -4,12 +4,14 @@ import asyncio
 import logging
 import time
 from functools import partial
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from redis.exceptions import RedisError
 
 from brain.brain import Brain
+from brain.exempt import fingerprint
 from brain.eyes import body_parts
+from brain.guard import request_danger
 from brain.rules import match_request, match_rules
 from decoy.watch import DecoyWatch
 from gate.awareness import Awareness, Posture, session_of
@@ -18,6 +20,7 @@ from gate.scrub import scrub_body, scrub_text
 from exit_guard.guard import ExitGuard, GuardLimits
 from gate.config import Settings
 from memory.attack_log import AttackLog
+from memory.exemptions import Exemptions
 from memory.fast_store import FastStore
 from memory.samples import SampleStore
 
@@ -50,6 +53,7 @@ class Firewall:
         samples: SampleStore | None = None,
         learned: LearnedRules | None = None,
         awareness: Awareness | None = None,
+        exemptions: Exemptions | None = None,
     ) -> None:
         self._s = settings
         self._store = store
@@ -59,6 +63,7 @@ class Firewall:
         self._samples = samples
         self._learned = learned
         self._awareness = awareness
+        self._exemptions = exemptions
         self._reload_checked = time.monotonic()
         self._reloading = False
         # Routing to the decoy needs the install key (for session ids), so no watch means no decoy.
@@ -222,6 +227,12 @@ class Firewall:
             return None
         if assessment is None or assessment.verdict == "normal":
             return None
+        request = await self._named(request)
+        if await self._exempted(request):
+            # An operator said this exact pattern is normal. Written down like a veto, so it can be reviewed.
+            await self._record(*request.head, "brain:exempt", "exempted", assessment.score, "normal", assessment.anomaly,
+                               **request.tags)
+            return None
 
         enforce = self._s.brain_mode == "enforce"
         uncertain = assessment.verdict == "attack" and (assessment.score or 0) < self._s.brain_confident_threshold
@@ -238,14 +249,49 @@ class Firewall:
             if not uncertain:
                 await self._note(request.client_ip, "brain")  # the model is confident: evidence for awareness
             action = "blocked" if enforce else "shadow-block"
-            await self._record(*request.head, "brain:pattern", action, assessment.score, "attack", assessment.anomaly)
+            await self._record(*request.head, "brain:pattern", action, assessment.score, "attack", assessment.anomaly,
+                               **request.tags)
             if enforce:
                 await self._add_strike(request.client_ip)
                 return Decision(403, "brain:pattern")
         else:
             # Decoy off or shadow: the request goes to the real app, flagged for review.
-            await self._record(*request.head, "brain:anomaly", "unusual", assessment.score, "unusual", assessment.anomaly)
+            await self._record(*request.head, "brain:anomaly", "unusual", assessment.score, "unusual", assessment.anomaly,
+                               **request.tags)
         return None
+
+    async def _named(self, request: "_Request") -> "_Request":
+        """The request with its fingerprint and a scrubbed summary, so the dashboard can offer to exempt it."""
+        try:
+            name, detail = await asyncio.to_thread(self._name_of, request)
+        except Exception:  # naming is a convenience; it must never stop a request
+            log.exception("could not fingerprint a flagged request")
+            return request
+        return replace(request, fingerprint=name, detail=detail)
+
+    @staticmethod
+    def _name_of(request: "_Request") -> tuple[str | None, str | None]:
+        name = fingerprint(request.method, request.path, request.query, request.text)
+        if name is None:
+            return None, None
+        parts = [part for part in (scrub_text(request.query), scrub_body(request.text) if request.text else "") if part]
+        return name, " ".join(parts)  # the log keeps the first 200 characters
+
+    async def _exempted(self, request: "_Request") -> bool:
+        """Has an operator marked this exact pattern as normal? Never when a danger signal fires in it."""
+        if self._exemptions is None or not self._s.brain_exemptions or request.fingerprint is None:
+            return False
+        try:
+            if not await self._exemptions.is_exempt(request.fingerprint):
+                return False
+        except RedisError:
+            log.warning("fast memory unavailable; exemptions not checked")
+            return False
+        try:
+            return not await asyncio.to_thread(request_danger, request.path, request.query, request.text)
+        except Exception:  # whatever goes wrong, the flag stands
+            log.exception("danger check failed; the flag stands")
+            return False
 
     async def _maybe_reload_models(self) -> None:
         """Every ``model_reload_seconds``, pick up a model the Wheel promoted. Never blocks or breaks a request."""
@@ -298,7 +344,8 @@ class Firewall:
         if self._s.decoy_mode == "shadow":
             if record_row:
                 await self._record(*request.head, f"decoy:{reason}", "would-decoy",
-                                   getattr(assessment, "score", None), verdict, getattr(assessment, "anomaly", None))
+                                   getattr(assessment, "score", None), verdict, getattr(assessment, "anomaly", None),
+                                   **request.tags)
             await self._save_sample(request, "shadow", reason, assessment)
         return None
 
@@ -310,7 +357,8 @@ class Firewall:
         if mark:
             await self._mark_on_decoy(request.client_ip)
         await self._record(*request.head, f"decoy:{reason}", "decoyed",
-                           getattr(assessment, "score", None), verdict, getattr(assessment, "anomaly", None))
+                           getattr(assessment, "score", None), verdict, getattr(assessment, "anomaly", None),
+                           **request.tags)
         await self._save_sample(request, "decoy", reason, assessment)
         return Decision(200, f"decoy:{reason}", decoy=True, session=self._watch.session_for(request.client_ip),
                         armed=request.posture.armed, fallback=fallback)
@@ -376,12 +424,15 @@ class Firewall:
         score: float | None = None,
         verdict: str | None = None,
         anomaly: float | None = None,
+        fingerprint: str | None = None,
+        detail: str | None = None,
     ) -> None:
         session = self._watch.session_for(client_ip) if self._watch is not None else None
         await asyncio.to_thread(
             self._attacks.record,
             client_ip=client_ip, method=method, path=path, query=query,
             rule=rule, action=action, score=score, verdict=verdict, anomaly=anomaly, session=session,
+            fingerprint=fingerprint, detail=detail,
         )
 
 
@@ -395,8 +446,15 @@ class _Request:
     query: str
     text: str  # the body, decoded
     posture: Posture = Posture()  # how worried the firewall was when this request arrived
+    fingerprint: str | None = None  # set once the Brain has flagged the request (see ``brain.exempt``)
+    detail: str | None = None  # a scrubbed, shortened view of what it carried
 
     @property
     def head(self) -> tuple[str, str, str, str]:
         """(client_ip, method, path, query): the leading arguments of ``Firewall._record``."""
         return self.client_ip, self.method, self.path, self.query
+
+    @property
+    def tags(self) -> dict:
+        """Extra keyword arguments for ``Firewall._record``: what the dashboard needs to exempt this request."""
+        return {"fingerprint": self.fingerprint, "detail": self.detail}
