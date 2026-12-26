@@ -33,7 +33,7 @@ Awareness (in the Gate): calm / alert / critical from recent hostile events -> s
 | 4 | Brain | normaliser (Eyes), pattern model, anomaly detector |
 | 5 | Decoy | fake-data honeypot described by a YAML definition; traps and honeytokens |
 | 6 | Wheel | learns rules and models from confirmed attackers; awareness levels |
-| 7 | Dashboard | login, live attack monitor, Wheel view, and a decoy editor (YAML with a checker, or a form) |
+| 7 | Dashboard | login, live attack monitor with a "mark as normal" button for false alarms, Wheel view, and a decoy editor (YAML with a checker, or a form) |
 | 8 | Kernel reflexes (eBPF) | not started, optional |
 
 ## Run the lab
@@ -185,6 +185,32 @@ service, server-side JavaScript and OGNL, which are not SQL, HTML or shell.
 A withdrawn flag is forwarded, **written down** as `brain:veto` / `vetoed` (shown as "Logged only" on the
 dashboard), and is not a strike, not decoyed and not a training sample. It is the one place you can see what the
 veto let through.
+
+### Marking a false alarm as normal
+
+The veto cannot know every harmless request. When the Brain still flags one, an operator can tell the Gate to let
+that exact pattern through for a limited time, from the dashboard's Monitor page (see [Dashboard](#dashboard)).
+
+- **Naming a request.** When the Brain flags a request, the Gate computes a fingerprint: a hash of the method, the
+  path shape and every non-secret field, normalised so `Kiwi%20Smoothie` and `kiwi+smoothie` agree. It never includes
+  an address or a session. Fields whose names look like secrets (`password`, `token`, `api_key`, `answer`, ...) are left
+  out, and a request with nothing but secrets has no fingerprint, so it cannot be exempted. An id in the path counts as a
+  field, so product 1 and product 2 are different patterns.
+- **What the log keeps.** The attack-log row stores the fingerprint and a scrubbed summary of at most 200 characters
+  (emails become `[email]`, passwords are redacted), so the operator sees what they are approving. The fingerprint
+  itself is never sent to the browser: the button sends only the row's id and the server looks the pattern up.
+- **What an exemption does.** It is a Redis key (`exempt:<fingerprint>`) that expires: 7 days by default, at most 30.
+  A Brain flag with a matching fingerprint is forwarded and written down as `brain:exempt` / `exempted`. It is not a
+  strike, not decoyed and not a training sample.
+- **What it never overrules.** Fixed and learned rules run before the Brain and are never exempted. The danger guard
+  is checked on every use, so exempting a flagged request that carries SQL, HTML, shell, path or URL structure changes
+  nothing (it is still stopped), and an improved guard applies to exemptions already granted. Bans, the rate limit and Exit Guard are untouched. If Redis cannot be
+  read, the flag stands. It applies in shadow mode too.
+- **It is not training.** Marking a request normal does not teach the model; after it expires the same request is
+  flagged again. The lasting fix is more normal examples in the training data.
+
+`BRAIN_EXEMPTIONS=off` makes the Gate ignore exemptions. `DASHBOARD_EXEMPTION_DAYS` and
+`DASHBOARD_EXEMPTION_MAX_DAYS` set the default and the longest length.
 
 ```
 python -m scripts.journeys --target http://127.0.0.1:3999 --visitors 300   # record scripted shoppers (your own lab only)
@@ -606,6 +632,12 @@ Open `http://127.0.0.1:8090` and sign in. Run `docker compose up -d` again after
 counters, a chart of attacks over time, the current awareness level and filters. Click a row to see
 its details. Rows with hostile text in them are shown as plain text, never as markup.
 
+**Marking a false alarm as normal.** Open a row the Brain flagged and a box offers "Mark as normal": a length (by default
+1, 7 or 30 days), an optional note and the button. It says plainly that the pattern is let through for everyone, not only that
+client, and that a fixed rule or a danger signal still stops it. The "Marked as normal" card lists what is let through,
+how long is left and a Revoke button. Rows stopped by a fixed rule have no button. How it works, and what it cannot
+override, is under [Marking a false alarm as normal](#marking-a-false-alarm-as-normal).
+
 **Wheel.** A read-only view of what the Wheel did: its turns (with how many samples it kept and families it
 found), the instant rules it activated and the retrained models it promoted or refused. It cannot change any of it; use `wheel.manage` for that.
 
@@ -632,7 +664,8 @@ How it is locked down:
 - **Network.** Published on `127.0.0.1` only. It answers only to the host names in `DASHBOARD_ALLOWED_HOSTS`
   (a defence against DNS rebinding), and shares a network only with Redis, so it has no route to the real app,
   the Gate or the decoy.
-- **Files.** It reads the attack log through a read-only mount and may write only `data/decoy-config`. The
+- **Files.** It reads the attack log through a read-only mount and may write only `data/decoy-config` (and, in
+  Redis, the `exempt:` keys of the false-alarm button). The
   install key, the trained models and the training data are hidden from it by empty in-memory mounts.
 - **Page.** The content security policy allows no inline script or style and no outside resources, and the
   front end is built into the image, so the running container has no Node and no source.
@@ -685,6 +718,14 @@ to turn it off.
   text, and that retrain cost about a third of the unseen-family catches. Raising the threshold removes the rest
   and loses more of them. The decoy exists so a false positive costs a user fake data,
   not a block, and it is not a cure: a misjudged person sees fake data for up to 10 minutes.
+- **An exemption is narrow, temporary and trusts the operator.** It covers one exact pattern: another path id, another
+  field or another method is another pattern, so a flagged page-2 search needs its own exemption. It applies to every
+  client, not only the one that sent it, and expires on its own. Anyone with the dashboard password can create one, so
+  read the summary before clicking: approving a payload by mistake lets it through (still not past a fixed rule or a
+  danger signal). A Redis restart or flush deletes every exemption, and nothing keeps a history of who exempted what
+  once one is revoked or expires (the dashboard cannot write the attack log; only the Gate's `brain:exempt` rows show
+  an exemption being used). None of the evaluation figures above includes exemptions, since they act only after an
+  operator marks a row.
 - **Learned rules are crude.** They are literal fragments that several confirmed requests share, tested
   against a corpus of normal requests. A rule only generalises within its shape, and it is only as safe
   as that corpus.
@@ -719,8 +760,9 @@ to turn it off.
 - **Models are Python pickles.** Keep `data/models` private and writable only by the Wheel.
 - **This is a lab, not a hardened product.** There is no TLS, no authentication on `wheel.manage`
   (it needs Redis and `data/` access). The dashboard has one admin password and no user accounts.
-- **The dashboard is trusted with Redis and with the decoy.** Its code only reads Redis, but a compromised
-  dashboard could write to it, and anyone who signs in can change what the decoy serves. It receives only
+- **The dashboard is trusted with Redis and with the decoy.** Its code reads awareness state and the exemptions and
+  writes only the `exempt:` keys, but a compromised dashboard could write anything to Redis (bans, learned rules, exemptions), and
+  anyone who signs in can change what the decoy serves and which flagged patterns the Gate lets through. It receives only
   the variables it needs, but the Gate and the Wheel receive the whole `.env`, including its password. A
   published port needs a network with outbound access, so unlike the decoy it is not cut off from the internet.
 - **Dashboard sessions live in memory.** Restarting the container signs everyone out.
@@ -737,7 +779,7 @@ Ideas that need more evidence or design before building:
   and poisoning attacks.
 - A CI workflow for GitHub that runs the tests and builds the images.
 - Virtual patching (rewriting a request to neutralise a known app bug, for example apostrophes in the shop's search).
-- Dashboard: user accounts, and a "decoy has loaded version N" indicator.
+- Dashboard: user accounts, an audit trail for exemptions, and a "decoy has loaded version N" indicator.
 
 Out of scope: host protection (file integrity, process monitoring, SSH guard) and a CVE watcher.
 Not planned, and never going to be: counter-attack ("hack-back"). It is illegal and wrong; defence stays
