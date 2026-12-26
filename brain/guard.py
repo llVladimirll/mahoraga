@@ -17,6 +17,10 @@ is on record: SMTP command markers (``rcpt to``, ``mail from``, ``bcc``) were ad
 SMTP family, were found by comparing every word in the guard with the blind set, and were removed again before
 the measurement that is reported. ``tests/test_guard.py`` repeats that comparison so it cannot happen silently.
 
+Patterns match text. ``brain.tokens`` adds a second voice that reads the same text as SQL, HTML and shell
+would, so a payload written in a way no pattern anticipated (a tag nobody listed, a command name split by quotes)
+is still seen. It reports into the same group names, and like the patterns it can only withhold a veto.
+
 Every pattern is applied to text that has been decoded and lower-cased by ``brain.eyes.normalise``, and is
 bounded (no unbounded repetition of a group that can overlap itself), so none can be made to run for long.
 """
@@ -24,8 +28,9 @@ bounded (no unbounded repetition of a group that can overlap itself), so none ca
 import re
 from collections.abc import Iterable
 
-from brain.eyes import normalise
+from brain.eyes import body_parts, normalise
 from brain.profile import fields_of
+from brain.tokens import parse_signals
 
 MAX_CHARS = 4_000  # what is examined of one value; the models never look further either
 _SHELL_COMMANDS = (
@@ -115,6 +120,15 @@ def values_of(path: str, query: str, body: str) -> list[str]:
     return [*values, path, query, body]
 
 
+def _readable_parts(text: str) -> list[str]:
+    """The pieces to read as SQL/HTML/shell. A JSON document is read through its keys and values: the quotes
+    that delimit them are JSON, not the user's, and ``{"comment": "delete my account"}`` must not look like
+    a quote followed by ``delete``."""
+    if text.lstrip()[:1] in ("{", "["):
+        return body_parts(text)
+    return [text]
+
+
 def danger(values: Iterable[str]) -> list[str]:
     """The names of the signal groups found in any of ``values``, sorted. Empty means none fired.
 
@@ -128,6 +142,8 @@ def danger(values: Iterable[str]) -> list[str]:
             for name, patterns in _COMPILED.items():
                 if name not in found and any(p.search(text) for p in patterns):
                     found.add(name)
+            for part in _readable_parts(text):
+                found |= parse_signals(part)  # the same text, read the way SQL, HTML and a shell would read it
     return sorted(found)
 
 

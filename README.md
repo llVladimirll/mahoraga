@@ -160,6 +160,28 @@ anything. The price is that harmless text containing such a structure stays flag
 /home/user/notes.txt`, or a phrase like `select name from users`. Each pattern is tested on its own for speed
 against 4,000-character hostile input; one pattern (a newline followed by `\s*`) was quadratic and is now bounded.
 
+**A second voice that reads instead of matching.** `brain/tokens.py` reads each value the way SQL, HTML and a shell
+would, and reports into the same signal groups. Patterns match text, so every new way of writing the same thing needs a
+new pattern; a scanner asks how an interpreter would read it:
+- **SQL** is split into strings, numbers, keywords, operators and comments, then checked for structure (`union select`,
+  `select <columns> from`, a stacked `; drop`, `1 having 1=1`, `order by 3`, `or 1=1`). It is read as written and as
+  if the text came after its first quote, so `O'Brien tea` (a name) and `' or 1=1--` (a break-out) are told apart by
+  what follows the quote. A column list has commas between names, English has a phrase: `select a size from the list`
+  is not SQL.
+- **HTML** is read tag by tag: an event handler on any tag, including one nobody listed (`<foo onbar=1>`), a script URL
+  with whitespace hidden inside the scheme, an executable element, and text after a quote read as the rest of an
+  attribute list (`" onmouseover="...`).
+- **Shell** is split at separators and substitutions, and the first word of each piece is cleaned of quote and
+  `${IFS}` tricks before it is compared with known commands: `; w'h'oami`, `|w\h\oami`, `; {cat,notes.txt}`.
+
+A JSON document is read through its keys and values, not its own quotes, so `{"comment": "delete my account"}` does
+not look like a quote followed by `delete`. Every scanner is bounded and tested on 100,000-character hostile input.
+On the development data it adds 4 of 130 known SQL injections the patterns did not describe (`1 having 1=1`) and 20
+of 1,320 mutated variants, and costs no extra harmless value (6 of 71 odd-but-harmless inputs, 48 of 3,000 generated
+and 7 of 6,000 recorded ones set off a signal with or without it). On the blind set it changed nothing for attacks: 87
+of 110 stopped, the same four vetoed. It does not touch the 19 missed ones, because those are regex denial of
+service, server-side JavaScript and OGNL, which are not SQL, HTML or shell.
+
 A withdrawn flag is forwarded, **written down** as `brain:veto` / `vetoed` (shown as "Logged only" on the
 dashboard), and is not a strike, not decoyed and not a training sample. It is the one place you can see what the
 veto let through.
@@ -244,6 +266,15 @@ How to read it:
   clean guard once. The result was identical (87 of 110, 5 of 258), so the markers changed nothing, but the number
   reported is the clean one. `tests/test_guard.py` now repeats that comparison, so a blind-only word in the guard
   fails the build.
+- **The tokenizer run, and a change made after it.** Adding `brain/tokens.py` gave 87 of 110 attacks stopped (the same
+  four vetoed) and 6 of 258 harmless requests flagged, one more than the table above. The extra one was
+  `He said "drop by tomorrow" and I did`: the tokenizer treated `drop` as a break-out clause after the quote. I then
+  removed `drop`, `insert`, `update` and `delete` from the words that count after a quote, because they are ordinary
+  verbs and the real statements (`drop table`, `insert into`, `delete from`, `update x set`) are found anyway. That
+  change was made after looking at this blind result, so I have **not** re-measured it on the blind set: doing so
+  would be tuning against it. It is tested on sentences I wrote at the time, and the 6 of 258 above is the number
+  measured. The tokenizer also dropped three words (`background`, `end`, `storage`) that the blind-set comparison
+  showed also appear in the blind set; they were rare HTML attributes and events, not needed.
 
 How to read this:
 - The "added families" row is high because I wrote rules and training data for those families
@@ -636,6 +667,10 @@ to turn it off.
 - **Deeply nested JSON** (thousands of levels) is inspected as plain text. It used to crash the request with a 500.
 
 **Detection**
+- **The parse can only withhold a veto.** It reads SQL, HTML and shell. Nothing in it understands regular expressions,
+  JavaScript, OGNL, XPath, LDAP or template syntax, and a number comparison such as `1 < 2 and 2 < 3` reads as a
+  tautology. Where text after a quote starts with a clause word (`union`, `select`, `order by`, `limit`), the veto is
+  withheld even when it is an ordinary sentence.
 - **The veto trusts a profile of scripted visitors.** A value that fits the profile and sets off no danger signal is
   withdrawn from the model's flag, so an attack that looks like ordinary input and uses no known structure gets through
   (4 of 110 blind attacks did). The danger signals are patterns I wrote, so they inherit my blind spots.

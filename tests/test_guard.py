@@ -140,7 +140,10 @@ def test_no_pattern_was_written_with_the_blind_set_in_view():
     development = _words("".join((root / name).read_text() for name in ("scripts/eval_corpus.py", "brain/datagen.py", "brain/rules.py")))
     blind = _words(" ".join([*(p for family in blind_corpus.BLIND_ATTACKS.values() for p in family), *blind_corpus.BLIND_HARMLESS,
                              *(part for pair in blind_corpus.BLIND_LOGINS for part in pair)]))
+    from brain.tokens import VOCABULARY
+
     source = " ".join(p for patterns in SIGNALS.values() for p in patterns) + " " + _SHELL_COMMANDS + " " + _EVENTS
+    source += " " + " ".join(sorted(VOCABULARY))  # the parse-based scanners' word lists count too
     mine = set(re.findall(r"[a-z][a-z0-9_]{2,}", re.sub(r"\\[a-z]", " ", source.lower())))
     suspicious = (mine & blind) - development - GENERIC_WORDS
     assert not suspicious, f"guard words found only in the blind set: {sorted(suspicious)}"
