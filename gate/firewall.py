@@ -117,7 +117,7 @@ class Firewall:
 
         text = body.decode("utf-8", errors="ignore")
         learned = await self._learned.current() if self._learned else ()
-        rule = match_request(path, query, body_parts(text), extra=learned)
+        rule = match_request(path, query, body_parts(text), extra=learned, secret_files=signal is None)  # a trap is not pre-empted
         if rule:  # a rule hit (fixed first, then learned) is blocked, never sent to the decoy
             await self._record(client_ip, method, path, query, rule.id, "blocked")
             await self._add_strike(client_ip)

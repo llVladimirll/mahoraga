@@ -74,20 +74,50 @@ RULES: tuple[Rule, ...] = (
 )
 
 
-def match_request(path: str, query: str, bodies: list[str], extra: Sequence[Rule] = ()) -> Rule | None:
+def match_request(path: str, query: str, bodies: list[str], extra: Sequence[Rule] = (), *,
+                  secret_files: bool = True) -> Rule | None:
     """Run every rule on a request.
 
     A line break in the path or query is always an attack (CRLF / header injection);
     in a body it is ordinary text, so only path and query are checked for it.
+    A request for a secret file (``SECRET_FILE_RULE``) is judged on the path alone. Pass
+    ``secret_files=False`` when a trap path already fired: a trap is, by design, a file a scanner
+    goes looking for, so the rule that describes such files must not pre-empt it.
     ``extra`` are learned rules, tried only after the fixed ones.
     """
     for part in (path, query):
         if normalise_detailed(part[:MAX_INSPECTED_CHARS]).line_breaks:
             return CRLF_RULE
+    if secret_files and SECRET_FILE_RULE.pattern.search(normalise(path[:MAX_INSPECTED_CHARS])):
+        return SECRET_FILE_RULE
     return match_rules(path, query, *bodies, extra=extra)
 
 
 CRLF_RULE = Rule("crlf-injection", re.compile(r"(?!)"))  # never matches text; used by match_request
+
+# Files that are never meant to be served: credentials, version-control folders, dumps, backups and editor leftovers.
+# Scanners ask for them by name, so this looks at the path only: in a query or a body the same text
+# (".env", "backup.sql") is ordinary writing, and a person searching for it would be blocked. It matches a path
+# segment that starts with the name, so `/.well-known/`, `/.github/` and `/api/environment` are left alone.
+_SEGMENT = r"(?:^|[/\\;])"
+_SECRET_FILE = (
+    rf"{_SEGMENT}(?:"
+    r"\.env(?![a-z0-9])"                                                    # .env, .env.local, .env.bak
+    r"|\.(?:git|svn|hg|bzr)(?:[/\\;]|$)"                                    # the folders, not .github or .gitignore
+    r"|\.git(?:config|-credentials)\b"
+    r"|\.(?:aws|ssh|kube|gnupg|azure|idea|vscode)(?:[/\\;]|$)"
+    r"|\.docker[/\\]config\.json"
+    r"|\.(?:ds_store|htaccess|htpasswd|npmrc|pypirc|netrc|pgpass|dockercfg|bash_history|zsh_history|mysql_history|viminfo)\b"
+    r"|id_(?:rsa|dsa|ecdsa|ed25519)(?![\w-]|\.pub)|authorized_keys\b"
+    r"|wp-config(?![\w-])|web\.config\b|local_settings\.py\b|terraform\.tfvars\b"
+    r"|appsettings(?:\.[\w-]+)?\.json\b"
+    r"|(?:database|secrets?|credentials|service[-_]?account[\w-]*)\.(?:ya?ml|json|xml|ini|toml|txt|properties)\b"
+    r")"
+    r"|\.(?:sql|sqlite3?|mdb|bak|swp|swo|orig|kdbx|pfx|p12|jks|tfstate)(?:\.(?:gz|zip|bz2|xz|7z))?(?:;|$)"  # dumps, backups, leftovers
+    rf"|{_SEGMENT}(?:backup|dump|database|db|www|wwwroot|webroot|site)\.(?:zip|tar|tgz|gz|rar|7z)(?:\.gz)?(?:;|$)"  # the usual archive names
+    r"|[^/\\;]~(?:;|$)"                                                     # editor backups: index.php~
+)
+SECRET_FILE_RULE = Rule("secret-file", re.compile(_SECRET_FILE, re.IGNORECASE))  # used by match_request, on the path only
 
 
 def match_rules(*parts: str, extra: Sequence[Rule] = ()) -> Rule | None:

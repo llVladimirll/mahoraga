@@ -223,6 +223,39 @@ I trained on my development corpora. The saved threshold moved between 0.17 and 
 yours with `python -m scripts.evaluate_gate --sweep`, which prints each threshold with the veto active. Keep
 `BRAIN_MODE=shadow` while you look at the `vetoed` rows.
 
+### The secret-file rule
+
+Scanners ask for files that must never be served by name: `/.env`, `/.git/config`, `/backup.sql`. One fixed rule,
+`secret-file`, refuses them with a 403 and counts a strike, so a scanner is banned after a few probes
+(`BAN_AFTER_BLOCKS`).
+
+- **What it covers.** Credential and environment files (`.env*`, `.htpasswd`, `.npmrc`, `.netrc`, `.aws/`, `.ssh/`,
+  `id_rsa`, `authorized_keys`, `.docker/config.json`), version-control and editor folders (`.git`, `.svn`, `.hg`,
+  `.idea`, `.vscode`), application configuration (`wp-config`, `web.config`, `appsettings*.json`, `database.yml`,
+  `secrets.yml`, `credentials.json`, `terraform.tfstate`), and dumps, backups and leftovers (`.sql`, `.sqlite`, `.bak`,
+  `.swp`, `.orig`, `file.php~`, `backup.zip`, `db.sql.gz`, `www.tar.gz`).
+- **Path only.** It never looks at a query or a body. In a search or a comment the same words (`.env`, `backup.sql`)
+  are ordinary writing, and blocking them would punish the person typing. The cost is that `?file=.env` is not covered
+  (`../` and absolute system paths in a query still are, by the other rules).
+- **What it leaves alone.** A name has to start a path segment, so `/.well-known/` (certificates, `security.txt`),
+  `/.github/`, `/api/environment`, `/blog/how-to-backup-your-database`, `/downloads/website.zip` and `/id_rsa.pub`
+  are allowed through. The path is normalised first, so `/%2eenv`, `//.env`, `/./.env`, `/.env;.png`, `/.env%00.png` and `/x/..;/.env` are still caught.
+- **A trap is never pre-empted.** A trap path is by design a file a scanner goes looking for (the shipped
+  definition has `/ftp/backup-{hex}.sql.bak`), so when a trap or a stolen honeytoken has fired, the Gate switches this
+  rule off for that request and the decoy still answers it and records it as the strongest evidence. A test checks every shipped trap.
+- **Effect on the lab.** Juice Shop deliberately serves backup files from `/ftp` (`*.md.bak`, `package.json.bak`).
+  Requests for them now get a 403, which is the rule doing its job but changes what a Juice Shop challenge can reach.
+  There is no switch to turn it off.
+
+On the 39 scanner probes in my test harness it stops all 14 that ask for a secret file (`.git/`, `.svn/`, `.env`,
+`.htaccess`, `.DS_Store`, `web.config`, `backup.sql`, `backup.zip`, `db.sql`, `dump.sql`, `.aws/credentials`, `id_rsa`), and
+the pattern model flags 3 more, 17 of 39 against 3 before. It flags none of 371 normal paths (recorded shop visits
+and my harmless corpora). The other 22 are not secret files: admin panels (`/admin`, `/phpmyadmin/`), WordPress and PHP
+script names (`/wp-login.php`, `/xmlrpc.php`), API documents (`/swagger.json`), management endpoints (`/actuator/env`)
+and consoles. They are ordinary routes in some applications, so a fixed rule would block real users, and I left them
+alone. These figures come from the harness that is not published (see below), and the rule's own tests are in
+`tests/test_secret_files.py` (121 cases, including the false alarms it must not raise).
+
 ### Evaluation
 
 **In short.** Out of the box the Brain runs in `shadow` mode with no profile, so nothing is blocked by the model and
@@ -266,8 +299,8 @@ than the rest. At the same threshold the new model flags about half as many harm
 saved threshold moved from 0.13 to about 0.22. The price shows in two places: unseen families fall from 62% to
 40% (46% if you set `BRAIN_BLOCK_THRESHOLD=0.2`), and the pattern model now scores fewer scanner paths such as
 `/wp-login.php` as attacks (3 of 39 recon probes, down from 9). Plain paths with no query or body are not
-inspected by the anomaly detector, so those probes only ever had the pattern model, and fixed rules
-for sensitive paths are the proper answer to them.
+inspected by the anomaly detector, so those probes only ever had the pattern model. Fixed rules for secret
+files were the proper answer, and are now built (see [The secret-file rule](#the-secret-file-rule)).
 
 **The blind set.** `scripts/blind_corpus.py` holds 110 attack requests from 12 families that have no rule and no
 training data (OGNL, Velocity/FreeMarker, Shellshock, LaTeX, server-side JavaScript, CSS and Markdown injection,
@@ -741,6 +774,10 @@ to turn it off.
   once one is revoked or expires (the dashboard cannot write the attack log; only the Gate's `brain:exempt` rows show
   an exemption being used). None of the evaluation figures above includes exemptions, since they act only after an
   operator marks a row.
+- **The secret-file rule is a list.** It is a list of names I know scanners ask for, so a file with an unusual name
+  is not covered, and it reads the path only. It has no off switch, and it also blocks backup files the lab app
+  serves on purpose. Admin panels, WordPress and PHP script probes, API documents and management endpoints are
+  left to the Brain, which stops few of them.
 - **Learned rules are crude.** They are literal fragments that several confirmed requests share, tested
   against a corpus of normal requests. A rule only generalises within its shape, and it is only as safe
   as that corpus.

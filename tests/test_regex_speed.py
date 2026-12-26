@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from brain.rules import RULES, match_rules
+from brain.rules import RULES, SECRET_FILE_RULE, match_request, match_rules
 from exit_guard.detectors import count_emails
 from gate.scrub import scrub_body, scrub_text
 
@@ -25,6 +25,11 @@ HOSTILE = {
     "open template braces": "{{" * 150_000,
     "angle percent": "<%" * 100_000,
     "token-ish": "abcdefghij." * 20_000,
+    "path separators": "/;" * 100_000,
+    "dots and slashes": "/." * 100_000,
+    "dot folders": "/.git" * 40_000,
+    "tildes": "a~" * 100_000,
+    "extensions": "x.sql." * 40_000,
 }
 
 
@@ -42,8 +47,14 @@ def test_rules_stay_fast_on_hostile_text(name):
 @pytest.mark.parametrize("name", HOSTILE)
 def test_every_rule_pattern_stays_fast_on_hostile_text(name):
     """Each rule on its own: match_rules stops at the first hit, which can hide a slow pattern behind it."""
-    for rule in RULES:
+    for rule in (*RULES, SECRET_FILE_RULE):
         assert took(rule.pattern.search, HOSTILE[name]) < LIMIT_SECONDS, rule.id
+
+
+@pytest.mark.parametrize("name", HOSTILE)
+def test_a_hostile_path_is_judged_quickly(name):
+    """The secret-file rule runs on every path, before the other rules, so it is the one a flood of long paths hits first."""
+    assert took(lambda text: match_request(text, "", []), HOSTILE[name]) < LIMIT_SECONDS
 
 
 @pytest.mark.parametrize("name", HOSTILE)
