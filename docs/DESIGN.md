@@ -1,0 +1,338 @@
+# Design
+
+[Back to the README](../README.md)
+
+How the parts fit together is drawn in the [README](../README.md#how-it-works). The detection side has its own page:
+[The Brain](BRAIN.md).
+
+## Trade-offs
+
+- **The decoy is a softer answer than a block**, so it takes only what the Gate is not sure about. The cost is a
+  misjudged user seeing fake data ([Routing](#routing)).
+- **Learning only from confirmed sessions** is slower, but keeps innocent users and planted samples out of the
+  training data ([What it may learn from](#what-it-may-learn-from)).
+- **A client is its source address.** People behind one NAT share a ban; see [Known limitations](LIMITATIONS.md).
+
+## Running the lab
+
+Things to know before you run it:
+- Keep it on a local or host-only network and attack only your own containers. The Gate port is bound
+  to `127.0.0.1`, and Redis has no password and no published port; keep it that way.
+- On a Linux host, run `mkdir -p data/decoy && chown 10001 data data/decoy` once, so the Gate (uid 10001)
+  can write its database and the per-install key.
+- The dashboard needs a password and a folder it may write to; see [Dashboard](DASHBOARD.md).
+- The Gate speaks plain HTTP. Put TLS termination in front of it for anything beyond the lab.
+- `python -m wheel.manage` (`list`, `remove`, `models`, `rollback`, `awareness`) inspects and undoes what
+  the Wheel learned, for example `docker compose --profile wheel run --rm wheel python -m wheel.manage list`.
+
+## Decoy
+
+The decoy answers with **fake data** instead of the real app's. It is one generic program; what
+it pretends to be is described by a YAML **definition**, so protecting a different app means
+writing a definition, not code. `decoy/definitions/juice-shop.yaml` is a complete example.
+
+The commented example is in the [README](../README.md#run-the-lab), under "Protect a different app".
+
+- **Types:** `int`, `float`, `string`, `sentence`, `word`, `name`, `product_name`, `email`,
+  `bool`, `uuid`, `datetime` (and `first_name`, `city`, `url`, ... see `decoy/fakedata.py`).
+  Hints: `range: [min, max]` for numbers, `locale: ja_JP` for names and text. Objects and lists
+  nest. Fixed text is `{type: const, value: ...}`; a bare word is always a type name, so a typo
+  is an error and not text that leaks into responses.
+- **Shared tables** (`collections`, with `type: collection` / `type: row`) keep data consistent
+  between endpoints: a product has the same id and name in the list and on its detail page.
+- **Consistent per client:** data is seeded from (install key, session, path), so one client
+  sees the same fake data every time and two clients see different data.
+- **Fallback:** `404` (default) answers unknown paths like the real app. `mimic` answers with a
+  generic success only under prefixes the definition already uses (`/rest`, `/api`) and 404s the
+  rest, so a scanner does not find that every path exists. Inferring the shape of a real answer
+  from traffic is future work and is not built.
+- **Mistakes are caught at start-up** with a message that names the endpoint and field.
+
+**Traps and honeytokens** use a random per-install key (`data/decoy/install.key`, created by
+the Gate on first start, mode 0600, never committed). Trap paths are the definition's templates
+with `{hex}` filled from that key, so no two installs share trap names. The decoy plants a trap
+link as bait (e.g. in `robots.txt`). The **Gate checks every request** for a trap path or one of
+our honeytokens, not only requests sent to the decoy:
+
+| Seen in traffic | Logged as | Meaning |
+|---|---|---|
+| a trap path | `decoy:trap` / `trap-hit` / `attacker-confirmed` | nobody asks for a path no app has, except an attacker or scanner |
+| a honeytoken | `decoy:honeytoken` / `honeytoken-used` / `theft-confirmed` | the token could only have come from a decoy answer |
+
+Both count as a strike toward a ban, and the request is still handled by the other checks. A
+honeytoken is a signed, JWT-shaped token: the Gate recognises one with the install key and
+stores nothing. The Authorization and Cookie headers are only compared against it, never
+logged.
+
+Safety by construction:
+- A decoy implements `DecoyBackend.handle(request)` and is given only a **method, a path and a
+  session id**: never the query string, headers, cookies or body. It cannot echo or store what a
+  client sent, and a real user who was flagged by mistake leaks nothing to it. A tarpit or a full
+  mirror could implement the same interface later.
+- It runs in its own container on a network with no route to the real app, Redis or the
+  internet, as a non-root user with a read-only filesystem and no capabilities. It mounts only
+  its definition and the install key, both read-only. (It can reach the Gate, which is how the
+  Gate calls it.)
+- Its answers still leave through Exit Guard, so keep fake tables below Exit Guard's limits
+  (150 rows, 15 distinct emails per response). There are no card numbers or password hashes,
+  and emails use the reserved `example.*` domains.
+
+The decoy is **optional**. It only starts when you ask for it (`docker compose --profile decoy up`
+or `COMPOSE_PROFILES=decoy` in `.env`), and the Gate does not depend on it.
+
+### Routing
+
+Routing is tiered. The decoy is a softer answer than a block, so it only takes requests the
+Gate is not sure about:
+
+| Request | Decoy `off` (default) | Decoy `shadow` | Decoy `on` |
+|---|---|---|---|
+| fixed-rule hit | blocked (403) | blocked | blocked, always, even for a client already on the decoy |
+| **confident** attack (score at or above `BRAIN_CONFIDENT_THRESHOLD`) | blocked in `enforce`, logged in `shadow` | same | same |
+| **uncertain** attack (above the block threshold, below the confident one) | blocked in `enforce`, logged in `shadow` | same, plus `would-decoy` | **sent to the decoy** |
+| unusual | forwarded and flagged `unusual` | same, plus `would-decoy` | **sent to the decoy** |
+| trap path or stolen honeytoken | logged, strike | same | logged, strike, **sent to the decoy** |
+| normal | forwarded | forwarded | forwarded |
+
+- **Sticky.** Once a client is sent to the decoy it stays there for `DECOY_STICKY_SECONDS`
+  (default 600, one Redis key per client). Fake login tokens keep working, the attacker's next
+  steps are captured, and the real app and the decoy are never mixed within one session.
+  The cost is that a real user the models misjudged sees fake data for up to ten minutes.
+- **Never more permissive than with the decoy off.** If the decoy is down, slow or broken, a
+  request goes where it would have gone without it: attacks the Brain would block in `enforce`
+  are still blocked (also for sticky clients), anything else is forwarded.
+- **Exit Guard still applies** to the decoy's answers.
+- **What the decoy is told.** Only the method, the path and an opaque session id (a keyed hash of
+  the client address). Never the query string, body, cookies, Authorization header or address.
+- `DECOY_MODE=on` needs the install key (`data/decoy/install.key`); without it the Gate logs a
+  warning and behaves as `off`.
+
+### Training samples
+
+Every request routed to the decoy (or, in `shadow`, that would have been) is saved in the
+`samples` table of `data/mahoraga.db`, for the Wheel to cluster in Phase 6. A routed request may
+come from a real user the models misjudged, so samples are **scrubbed before they are stored**:
+values of password, token, cookie, key and card fields are replaced by `[redacted]`, emails by
+`[email]`, JWT-like strings, long hex strings and card-like numbers are masked, and the client is
+identified only by the opaque session id. A field value that the models recognise as an attack
+(an injection typed into a password box) is kept, because that is what the Wheel learns from.
+Scrubbing is best effort on free text, so treat `data/` as private.
+
+On a Linux VM run `mkdir -p data/decoy && chown 10001 data data/decoy` once, like the `data`
+folder, so the Gate can write the key.
+
+## Wheel
+
+The Wheel is how Mahoraga learns. It runs in its own container, on a schedule, outside the request
+path: a slow or crashing turn cannot affect traffic. It is optional (`docker compose --profile wheel up`,
+or `COMPOSE_PROFILES=decoy,wheel` in `.env`), reads the attack log and the decoy's samples, and
+writes only its own results into `data/`. It has no published port and no access to the decoy.
+
+A turn **collects** what it may learn from, **groups** it into attack families, activates an instant,
+expiring **rule** for each family that has a safe one, and **retrains** the models when enough has been
+learned, promoting the new model only if it passes the exam. The awareness levels (below) are computed
+by the Gate, not the Wheel; the Wheel only records the level in its turn log.
+
+### What it may learn from
+
+The decoy sees real attackers and real users the models misjudged. Learning from the second group
+would teach the firewall to block innocent people, and an attacker could try to feed it samples on
+purpose. So the Wheel learns **only from confirmed sessions**, where something other than the
+models' own opinion showed hostile intent:
+
+| Evidence | Why it is trusted |
+|---|---|
+| a **trap path** hit, or a **honeytoken** used | both exist only inside the decoy, and the trap names are random per install, so a real user cannot stumble on one |
+| `WHEEL_MIN_RULE_HITS` (default 3) **blocked attacks** from fixed rules, or from the pattern model at or above `BRAIN_CONFIDENT_THRESHOLD` | one alone is not enough: a single false positive must not turn a real user into a training example |
+
+Never evidence: rate limiting, Exit Guard, decoy routing itself, and the Wheel's own mini-rules
+(otherwise a bad rule would confirm its own victims and reinforce itself).
+
+**Evidence vouches only for its own visit.** A session id is derived from the client address, so
+behind a shared address (a NAT, an office, a proxy) one session can be many people. A sample is
+learned only if it falls within `WHEEL_VISIT_MINUTES` (default 30) of a confirming signal, so a trap
+hit today says nothing about a stranger who shared the address last week. (Two people on the same
+address at the same moment still cannot be told apart; that is a known limit.)
+
+Even then the input is bounded: only the last `WHEEL_WINDOW_DAYS` (default 7)
+count, duplicates are dropped (after decoding, so an encoded copy is the same sample), one session
+can contribute at most `WHEEL_SESSION_CAP` samples (50), and one turn at most `WHEEL_MAX_SAMPLES`
+(2000, newest first). A session is identified only by the opaque id that the Gate stores next to
+each attack row, so the Wheel never needs the install key or any client address.
+
+Each turn is a row in the `wheel_turns` table (status, what it saw, what it kept, what it learned),
+and a failed turn is recorded and reported, never silent. Run one turn by hand with
+`docker compose run --rm wheel python -m wheel.run`.
+
+### Families and instant rules
+
+1. **Families.** The confirmed samples that carry input (a plain page or API listing the attacker
+   browsed is reconnaissance and is dropped) are normalised like the Gate normalises them and
+   clustered by character n-gram similarity. The number of families is not preset, and a group
+   smaller than `WHEEL_MIN_FAMILY_SIZE` (3) is noise.
+2. **A rule per family.** The rule is built from the token sequences that at least
+   `WHEEL_MIN_COVERAGE` (80%) of the family shares, so it catches the next variation and not only
+   the requests already seen. A rule must contain a suspicious character (a quote, bracket,
+   `$`, `..` and so on): plain words appear in every normal request. Up to 3 rules per family.
+3. **The safety check.** A rule goes live only if it matches **none** of a normal-traffic corpus:
+   `WHEEL_BENIGN_SIZE` generated normal requests, plus the real, scrubbed requests the decoy
+   served to sessions that were never confirmed hostile. One normal request matched rejects it.
+   (Requests the models themselves flagged as attacks are not counted as normal.)
+4. **Activation.** Rules go into Redis, one expiring key each (`WHEEL_RULE_TTL_HOURS`, default 168).
+   A rule the Wheel learns again is refreshed, otherwise it expires on its own, so a bad rule
+   fixes itself. One turn adds at most `WHEEL_MAX_NEW_RULES` (10). Every activated rule is kept in
+   the `wheel_rules` table for audit.
+
+The Gate re-reads the rules every `LEARNED_RULES_REFRESH_SECONDS` (default 10; 0 turns the feature
+off), so a new rule needs no restart. A learned rule is tried after the fixed rules, sees through
+the same encodings, and a hit is blocked and counts as a strike like any other (logged as
+`wheel:<id>`). If Redis is down, the last known rules keep applying.
+
+**Rules are not trusted when they are read.** A learned rule is literal text joined by `\s*`
+(any whitespace) and nothing else: no groups, alternation, classes or other quantifiers, so a
+rule can never be slow or catastrophic, even if someone tampered with Redis. Anything that does
+not fit that format, or is too short to be a real rule, is ignored with a warning.
+
+See and remove rules by hand: `docker compose run --rm wheel python -m wheel.manage list` and
+`... remove RULE_ID`. Other commands (`models`, `rollback`) are described below.
+
+**Limits.** The rules are crude: literal fragments, not understanding. The safety check is only
+as good as its corpus of normal traffic, which is why rules expire and a turn can add only a few.
+A family seen from a single attacker can still produce a rule (bounded by the per-session cap and
+the safety check); raise `WHEEL_MIN_FAMILY_SIZE` if that worries you.
+
+### Retraining and the promotion exam
+
+A rule is an instant patch. When enough has been confirmed (`WHEEL_MIN_RETRAIN_SAMPLES`, default
+20 samples with input) and the cooldown has passed (`WHEEL_RETRAIN_COOLDOWN_HOURS`, default 6,
+counted from the last attempt whether it succeeded or not), the Wheel also **retrains the model**:
+
+1. **A candidate is trained**, never over the live model. It is the same kind as the model in use
+   and learns from the generated training data plus the confirmed samples (and the examples kept
+   from earlier families, so nothing is forgotten when samples age out of the window). A quarter of
+   the confirmed samples, chosen by a hash of their content, are held out of training for the exam.
+   The anomaly detector learns only from normal traffic, so it is copied unchanged.
+2. **The exam.** The candidate is compared with the model in use, each judged by its own saved
+   threshold. It is promoted only if **all** of these hold:
+   - *normal traffic*: its false-positive rate on generated normal requests it has never seen rises
+     by at most `WHEEL_MAX_FPR_INCREASE` (0.002);
+   - *harmless input*: at most `WHEEL_MAX_EXTRA_ODD_FLAGS` (1) more odd-but-harmless requests and real,
+     never-confirmed decoy requests are flagged than before;
+   - *old-attack replay*: recall on the hand-written known, added and unseen payloads and on families
+     learned earlier falls by at most `WHEEL_MAX_RECALL_DROP` (0.01);
+   - *something learned*: recall on the held-out confirmed attacks rises by at least `WHEEL_MIN_GAIN` (0.1).
+3. **The swap.** A passing candidate is written to `data/models/versions/N/` in full, then `current`
+   is switched to it in one atomic step. The Gate checks every `MODEL_RELOAD_SECONDS` (15; 0 turns it
+   off) and loads the new models **without a restart**. A model that cannot be read never replaces one
+   that works. The original files in `data/models/` are never touched.
+4. **A failed exam changes nothing.** The live model stays, the staging folder is deleted, and the
+   attempt is recorded with every check that failed (`wheel_models` table, and the turn summary).
+5. **Rules that are no longer needed are retired.** Once the new model flags at least
+   `WHEEL_RETIRE_COVERAGE` (0.8) of a rule's stored examples, the rule is removed early, **but only
+   when `BRAIN_MODE=enforce`**: in shadow mode the model only logs, so the rule is the only thing
+   blocking that family and must stay.
+
+`python -m wheel.manage models` shows the versions and recent attempts, and `rollback` goes back one
+version (and finally to the original models). Versions beyond `WHEEL_KEEP_VERSIONS` (5) are deleted,
+never the one in use.
+
+**What the exam shows in practice.** (Measured with the model from before the false-positive retrain; I have not repeated it.) With that model, a candidate that learned an unseen
+family (format-string payloads, 0% to 100% recall on held-out samples) was **rejected** when
+trained with each sample repeated 10 times: it also flagged 8 more harmless inputs such as
+`50% off` and `Tom & Jerry`, because punctuation-heavy text started to look suspicious. Repeating
+each sample once (`WHEEL_LEARN_WEIGHT=1`, the default) passed 3 of 5 unseen families, with the same
+100% recall on held-out samples. I picked that default after seeing those numbers, and the odd-input
+corpus is part of the exam, so treat 3 of 5 as indicative, not as a measurement on independent data.
+A rejection is the exam doing its job: the old model stays and the learned rule keeps protecting.
+
+**Limits.** The exam is only as good as its corpora: generated normal traffic and a short hand-written
+list of odd inputs are not your real users. Held-out recall is measured on samples that resemble the
+ones it trained on (same attacker, same family), so it shows the model learned the family, not that it
+generalises to variants an attacker has not tried yet. One attacker who earns a trap hit still
+supplies the confirmed samples, bounded by the per-session cap and the exam.
+
+## Awareness levels
+
+The Gate has three levels of alertness, **Calm**, **Alert** and **Critical**. It computes them itself,
+live (the Wheel runs only every half hour and is optional, so it only *reads* the level).
+
+**What raises it.** Every hostile event is kept in Redis for `AWARENESS_WINDOW_SECONDS` (600) with the
+opaque session it came from: a trap path asked for, a decoy honeytoken used, a request blocked by a rule,
+or an attack the model is confident about. Rate-limit throttles, Exit Guard blocks and ordinary traffic
+never count. The level follows **distinct sources**, not event counts:
+
+| level | when |
+|---|---|
+| Alert | events from `AWARENESS_ALERT_SESSIONS` (2) different sessions, **or** one confirmed honeytoken theft |
+| Critical | events from `AWARENESS_CRITICAL_SESSIONS` (4) different sessions, **or** a theft plus a second session |
+
+So one attacker, however noisy, stays Calm; by stealing a honeytoken it can reach Alert but **never
+Critical on its own**. The settings refuse a configuration where one source could reach Critical.
+(A source here is one client address, so a distributed attacker is several sources, which is the point.)
+
+**What it changes.**
+
+| | Calm | Alert | Critical |
+|---|---|---|---|
+| Brain thresholds | normal | x `AWARENESS_ALERT_FACTOR` (0.9) | x `AWARENESS_CRITICAL_FACTOR` (0.8) |
+| Rate limit | normal | normal | suspicious clients only get x `AWARENESS_CRITICAL_RATE_FACTOR` (0.25) |
+| Extra traps | not watched, not served, not advertised | same | live |
+
+- **Thresholds** apply to both the pattern and the anomaly threshold, so more borderline requests are
+  called attacks and, with the decoy on, are sent to it. The factor is clamped to 0.8 to 1.0 in the Brain
+  itself: raising the alarm can make it somewhat stricter, never wildly so, and never more lenient.
+- **The rate cut** applies only to clients that already have a strike or sit on the decoy. Everyone else
+  keeps the normal limit, so an attacker cannot use Critical to throttle real users.
+- **Extra traps** are the definition's `armed_traps:` (random per install, like the others). At Critical
+  the Gate watches them, tells the decoy to serve them (the `X-Mahoraga-Armed` header, which carries no
+  client data) and the decoy's `robots.txt` starts advertising them through `armed_body`. Before that
+  nothing links to them, and the definition loader refuses to let a normal page mention one.
+
+**How it falls.** A raised level lasts at least `AWARENESS_HOLD_SECONDS` (300), then drops **one step at
+a time** once events have aged out of the window, so it cannot flap. With no new events it always returns
+to Calm: the stored level expires with its events. If Redis is down, the last known level stays (Calm at
+start) and requests are never stopped because of it.
+
+`python -m wheel.manage awareness` shows the level, the recent evidence and the last changes. Every
+change is also kept (counts only, no addresses) in the `awareness_changes` table, and the Wheel notes
+the level in each turn's summary. `AWARENESS=off` turns the whole feature off.
+
+**Limits.** The thresholds are defaults, not measurements: I have not seen real attack traffic, only
+my own tests. A distributed attacker with four addresses can still push the firewall to Critical, which
+is what the level exists to notice, but then the Brain is stricter and suspicious clients are rate-cut for
+a while. The tightening is bounded to 20% so a false alarm costs little.
+
+## Exit Guard
+
+Every response is scanned before it leaves the Gate. A response is replaced by a
+plain `502` and logged (rule + path only, never the data) when it contains:
+
+| Rule | Triggers on |
+|---|---|
+| `exit-guard:bulk-rows` | more than `EXIT_GUARD_BULK_ROWS` JSON objects in one list |
+| `exit-guard:emails` | more than `EXIT_GUARD_MAX_EMAILS` distinct email addresses |
+| `exit-guard:password-hash` | a bcrypt hash, or a long hex string in a password/hash field |
+| `exit-guard:card-number` | a card number with a known prefix that passes the Luhn check |
+| `exit-guard:oversize` | a JSON/HTML/XML/text response above `EXIT_GUARD_MAX_BYTES` |
+
+Static files (js, css, images, fonts) are skipped. Blocked responses are logged
+only; they do not count as strikes toward an IP ban. Set `EXIT_GUARD_ENABLED=false`
+to turn it off.
+
+## Future work
+
+Planned in the build order: the optional eBPF kernel reflexes (phase 8).
+Ideas that need more evidence or design before building:
+- Train and calibrate on real labelled traffic or a public dataset, and keep unseen families held out.
+- Inspect WebSocket frames instead of refusing the upgrade.
+- An Exit Guard exception for decoy traffic, so a decoy can offer a believable bulk lure.
+- Learn the decoy's response shapes from real traffic, with values always generated, never copied.
+- Benchmark against open-appsec, CrowdSec and ModSecurity; "Beat Mahoraga" tests with slow, disguised
+  and poisoning attacks.
+- A CI workflow for GitHub that runs the tests and builds the images.
+- Virtual patching (rewriting a request to neutralise a known app bug, for example apostrophes in the shop's search).
+- Dashboard: user accounts, an audit trail for exemptions, and a "decoy has loaded version N" indicator.
+
+Out of scope: host protection (file integrity, process monitoring, SSH guard) and a CVE watcher.
+Not planned, and never going to be: counter-attack ("hack-back"). It is illegal and wrong; defence stays
+with the decoy, tarpitting, honeytokens, logging and abuse reports.
