@@ -162,3 +162,30 @@ export const LEVELS = {
   unknown: { label: 'Unknown', icon: '◌', tone: 'neutral' },
 };
 export const levelInfo = (level) => LEVELS[level] || LEVELS.unknown;
+
+// --- "mark as normal" ---------------------------------------------------------------------------------------------
+
+/** Only a row the Brain flagged carries a pattern the Gate can be told to let through (the server decides; this hides the button). */
+export const canExempt = (row) => Number(row.exemptable) === 1;
+
+/** How long an exemption has left, in its two largest units: "6 d 23 h", "3 h 10 min", "45 min", "under a minute". */
+export function timeLeft(seconds) {
+  if (!(seconds > 0)) return 'expired';
+  if (seconds < 60) return 'under a minute';
+  const days = Math.floor(seconds / 86_400);
+  const hours = Math.floor((seconds % 86_400) / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  if (days) return hours ? `${days} d ${hours} h` : `${days} d`;
+  if (hours) return minutes ? `${hours} h ${minutes} min` : `${hours} h`;
+  return `${minutes} min`;
+}
+
+/** The lengths offered: a day, the default and the longest the server allows, each once, shortest first. */
+export function lengthChoices(defaultDays, maxDays) {
+  return [...new Set([1, defaultDays, maxDays])].filter((n) => Number.isInteger(n) && n >= 1 && n <= maxDays).sort((a, b) => a - b);
+}
+
+export const dayLabel = (days) => `${days} day${days === 1 ? '' : 's'}`;
+
+/** What one exemption in the list says it covers. An entry whose stored text is damaged is still listed, so it can be revoked. */
+export const describeExemption = (entry) => (entry.damaged ? 'unreadable entry' : `${entry.method} ${entry.path}`);

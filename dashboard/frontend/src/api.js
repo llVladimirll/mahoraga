@@ -67,6 +67,11 @@ export const api = {
   awareness: () => request('/api/awareness'),
   wheel: () => request('/api/wheel'),
 
+  // "Mark as normal": the server looks the pattern up from the attack row, so only a row id is ever sent.
+  exemptions: () => request('/api/exemptions'),
+  exempt: (attackId, days, note) => request('/api/exemptions', { method: 'POST', body: { attack_id: attackId, days, note } }),
+  unexempt: (fingerprint) => request(`/api/exemptions/${encodeURIComponent(fingerprint)}`, { method: 'DELETE' }),
+
   // The decoy definition: read, check, preview, save and roll back. Everything that changes anything needs the CSRF token.
   decoyDefinition: () => request('/api/decoy/definition'),
   decoySchema: () => request('/api/decoy/schema'),

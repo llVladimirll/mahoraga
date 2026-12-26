@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   BUCKET_SIZES, CATEGORIES, CHART_ORDER, bucketMinutesFor, bucketize, describeBucket, categoryOf, clockTime, describeRequest, formatCount,
-  formatTime, levelInfo, mergeRules, niceScale, scoreText, stackSegments, summarize,
+  canExempt, dayLabel, describeExemption, formatTime, lengthChoices, levelInfo, mergeRules, niceScale, scoreText, stackSegments, summarize,
+  timeLeft,
 } from '../src/logic.js';
 
 test('every action the Gate records lands in the right category', () => {
@@ -181,4 +182,43 @@ test('bucket sizes are ones a person would choose, and never leave more than ~60
 
 test('bucket sizes are described in whole, natural units', () => {
   assert.deepEqual([1, 5, 30, 60, 180, 1440].map(describeBucket), ['minute', '5 minutes', '30 minutes', 'hour', '3 hours', '24 hours']);
+});
+
+// --- "mark as normal" ---
+
+test('only a row the Brain flagged offers the button', () => {
+  assert.equal(canExempt({ exemptable: 1 }), true);
+  assert.equal(canExempt({ exemptable: '1' }), true);
+  for (const row of [{ exemptable: 0 }, { exemptable: null }, {}, { exemptable: undefined }]) assert.equal(canExempt(row), false);
+});
+
+test('time left reads in the two largest units', () => {
+  assert.equal(timeLeft(7 * 86_400), '7 d');
+  assert.equal(timeLeft(6 * 86_400 + 23 * 3600 + 59 * 60), '6 d 23 h');
+  assert.equal(timeLeft(3 * 3600 + 10 * 60 + 5), '3 h 10 min');
+  assert.equal(timeLeft(2 * 3600), '2 h');
+  assert.equal(timeLeft(45 * 60 + 30), '45 min');
+  assert.equal(timeLeft(59), 'under a minute');
+  assert.equal(timeLeft(1), 'under a minute');
+});
+
+test('nothing left, or nonsense, reads as expired', () => {
+  for (const value of [0, -5, NaN, undefined, null, 'soon']) assert.equal(timeLeft(value), 'expired', String(value));
+});
+
+test('the lengths offered are a day, the default and the maximum, once each, within the limit', () => {
+  assert.deepEqual(lengthChoices(7, 30), [1, 7, 30]);
+  assert.deepEqual(lengthChoices(1, 30), [1, 30]);
+  assert.deepEqual(lengthChoices(7, 7), [1, 7]);
+  assert.deepEqual(lengthChoices(7, 3), [1, 3]); // a default above the maximum is not offered
+  assert.deepEqual(lengthChoices(7, 1), [1]);
+  assert.deepEqual(lengthChoices(7.5, 30), [1, 30]); // whole days only
+  assert.deepEqual(lengthChoices(undefined, undefined), []);
+});
+
+test('day labels and exemption descriptions', () => {
+  assert.equal(dayLabel(1), '1 day');
+  assert.equal(dayLabel(7), '7 days');
+  assert.equal(describeExemption({ method: 'GET', path: '/rest/products/search' }), 'GET /rest/products/search');
+  assert.equal(describeExemption({ damaged: true }), 'unreadable entry');
 });

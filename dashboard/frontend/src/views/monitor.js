@@ -5,12 +5,15 @@ import { createRateChart, createRuleBars } from '../chart.js';
 import { clear, h } from '../dom.js';
 import { connect } from '../live.js';
 import {
-  CATEGORIES, WINDOWS, categoryOf, clockTime, describeRequest, formatCount, levelInfo, mergeRules, scoreText, summarize,
+  CATEGORIES, WINDOWS, canExempt, categoryOf, clockTime, dayLabel, describeExemption, describeRequest, formatCount, lengthChoices,
+  levelInfo, mergeRules, scoreText, summarize, timeLeft,
 } from '../logic.js';
 
 const MAX_ROWS = 300;
 const STATS_EVERY_MS = 5000;
 const AWARENESS_EVERY_MS = 30_000;
+const EXEMPTIONS_EVERY_MS = 30_000;
+const FALLBACK_LIMITS = { defaultDays: 7, maxDays: 30 }; // until the server says otherwise
 const STORAGE_KEY = 'mahoraga.window';
 
 const STATUS_TEXT = {
@@ -73,7 +76,75 @@ function hitsCard() {
   };
 }
 
-function createFeed() {
+/** The patterns the Gate currently lets through, with a button to take each one back. */
+function exemptionsCard(onChange) {
+  const list = h('ol', { class: 'exempt-list' });
+  const message = h('p', { class: 'muted', role: 'status' });
+  const element = h('section', { class: 'card', 'aria-labelledby': 'exempt-title' },
+    h('h2', { id: 'exempt-title' }, 'Marked as normal'),
+    h('p', { class: 'subtitle' }, 'patterns the Gate lets through for a limited time, soonest to expire first'), message, list);
+
+  async function revoke(entry, button) {
+    button.disabled = true;
+    try {
+      await api.unexempt(entry.fingerprint);
+    } catch (error) {
+      if (error instanceof AuthError) return;
+      if (!(error instanceof ApiError && error.status === 404)) { // 404: it expired a moment ago, which is what was wanted
+        message.textContent = `Could not revoke it: ${error.message}`;
+        button.disabled = false;
+        return;
+      }
+    }
+    message.textContent = '';
+    onChange();
+  }
+
+  return {
+    element,
+    setMessage: (text) => { message.textContent = text; },
+    update(entries) {
+      message.textContent = '';
+      clear(list);
+      for (const entry of entries) {
+        const what = describeExemption(entry);
+        const button = h('button', { class: 'btn', type: 'button', 'aria-label': `Revoke the exemption for ${what}`, onclick: () => revoke(entry, button) }, 'Revoke');
+        list.append(h('li', {}, h('span', { class: 'badge' }, timeLeft(entry.seconds_left)), h('span', { class: 'exempt-what' }, what),
+          entry.detail ? h('code', {}, entry.detail) : null, entry.note ? h('span', { class: 'muted' }, entry.note) : null, button));
+      }
+      if (!entries.length) list.append(h('li', { class: 'muted' }, 'Nothing is marked as normal.'));
+    },
+  };
+}
+
+/** The "mark as normal" controls shown inside a flagged row. Only a row id goes to the server, which looks the pattern up itself. */
+function exemptBox(row, limits, onChange) {
+  const choices = lengthChoices(limits.defaultDays, limits.maxDays);
+  const days = h('select', { 'aria-label': 'For how long' },
+    ...choices.map((n) => h('option', { value: n, selected: n === limits.defaultDays }, dayLabel(n))));
+  const note = h('input', { type: 'text', maxlength: 200, placeholder: 'Why? (optional)', 'aria-label': 'Note' });
+  const message = h('p', { class: 'muted', role: 'status' });
+  const button = h('button', { class: 'btn', type: 'button', onclick: async () => {
+    button.disabled = true;
+    message.textContent = 'Saving…';
+    try {
+      const entry = await api.exempt(row.id, Number(days.value), note.value);
+      message.textContent = `Done: the Gate lets this pattern through for ${timeLeft(entry.expires - entry.created)}.`;
+      onChange();
+    } catch (error) {
+      if (error instanceof AuthError) return;
+      message.textContent = `Could not save it: ${error.message}`;
+    } finally {
+      button.disabled = false;
+    }
+  } }, 'Mark as normal');
+  return h('div', { class: 'exempt-box' },
+    h('p', { class: 'muted' }, 'If this was a false alarm: the Gate will let this exact request pattern through for everyone, not only this client. '
+      + 'A fixed rule or a danger signal still stops it.'),
+    h('div', { class: 'exempt-controls' }, days, note, button), message);
+}
+
+function createFeed(getLimits, onExemptionsChange) {
   const entries = [];
   let pending = [];
   let paused = false;
@@ -115,10 +186,13 @@ function createFeed() {
 
   function build(d) {
     const category = categoryOf(d.action);
-    const detail = h('tr', { class: 'detail', hidden: true }, h('td', { colspan: 6 }, h('dl', { class: 'detail-list' },
+    const cell = h('td', { colspan: 6 }, h('dl', { class: 'detail-list' },
       ...[['Event', `#${d.id}`], ['Time', d.ts], ['Client', d.client_ip], ['Session', d.session || '–'], ['Method', d.method], ['Path', d.path],
         ['Query', d.query || '–'], ['Rule', d.rule], ['Action', d.action], ['Verdict', d.verdict || '–'], ['Model score', scoreText(d.score)],
-        ['Anomaly score', scoreText(d.anomaly)]].flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, h('code', {}, v))])))); // all text: never markup
+        ['Anomaly score', scoreText(d.anomaly)], ...(d.detail ? [['Summary', d.detail]] : [])]
+        .flatMap(([k, v]) => [h('dt', {}, k), h('dd', {}, h('code', {}, v))]))); // all text: never markup
+    const detail = h('tr', { class: 'detail', hidden: true }, cell);
+    let boxAdded = false;
     const row = h('tr', { class: `row cat-${category} fresh`, tabindex: 0, 'aria-expanded': 'false',
       onclick: () => toggle(), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } } },
     h('td', { class: 'nowrap', title: d.ts }, clockTime(d.ts)),
@@ -129,6 +203,10 @@ function createFeed() {
     h('td', { class: 'num' }, scoreText(d.score)));
     function toggle() {
       detail.hidden = !detail.hidden;
+      if (!detail.hidden && !boxAdded && canExempt(d)) { // built on first open, so it uses the limits the server last reported
+        boxAdded = true;
+        cell.append(exemptBox(d, getLimits(), onExemptionsChange));
+      }
       row.setAttribute('aria-expanded', String(!detail.hidden));
     }
     row.hidden = !matches(d);
@@ -182,7 +260,9 @@ export function mountMonitor(root) {
   const rules = createRuleBars();
   const awareness = awarenessCard();
   const hits = hitsCard();
-  const feed = createFeed();
+  let limits = FALLBACK_LIMITS;
+  const exemptions = exemptionsCard(() => refreshExemptions());
+  const feed = createFeed(() => limits, () => refreshExemptions());
   const tiles = {
     blocked: tile('Blocked', 'stopped by a rule, the model or Exit Guard', 'tone-block'),
     throttled: tile('Throttled', 'over the rate limit'),
@@ -244,9 +324,22 @@ export function mountMonitor(root) {
     } catch { /* the stats banner already tells the user something is wrong */ }
   }
 
+  async function refreshExemptions() {
+    try {
+      const data = await api.exemptions();
+      if (stopped) return;
+      limits = { defaultDays: data.default_days, maxDays: data.max_days };
+      exemptions.update(data.exemptions);
+    } catch (error) {
+      if (error instanceof AuthError || stopped) return;
+      exemptions.setMessage('The exemptions cannot be read right now.');
+    }
+  }
+
   async function start() {
     refreshStats(false);
     refreshAwareness();
+    refreshExemptions();
     let after = 0;
     try {
       const { rows } = await api.attacks({ limit: 100 });
@@ -269,7 +362,8 @@ export function mountMonitor(root) {
       onStatus: setStatus,
       onLost: () => api.me().catch(() => {}), // a 401 here sends the user back to the login page
     });
-    timers.push(setInterval(() => refreshStats(false), STATS_EVERY_MS), setInterval(refreshAwareness, AWARENESS_EVERY_MS));
+    timers.push(setInterval(() => refreshStats(false), STATS_EVERY_MS), setInterval(refreshAwareness, AWARENESS_EVERY_MS),
+      setInterval(refreshExemptions, EXEMPTIONS_EVERY_MS));
   }
 
   setStatus('connecting');
@@ -283,6 +377,7 @@ export function mountMonitor(root) {
       h('div', { class: 'side' }, awareness.element,
         h('section', { class: 'card', 'aria-labelledby': 'clients-title' }, h('h2', { id: 'clients-title' }, 'Busiest clients'), clients))),
     h('div', { class: 'grid-two' }, rules.element, hits.element),
+    exemptions.element,
     feed.element,
   );
   start();

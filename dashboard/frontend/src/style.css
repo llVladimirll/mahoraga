@@ -126,6 +126,12 @@ main > .card { margin-bottom: 16px; }
 .client-list li { display: flex; justify-content: space-between; }
 .hit-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 8px; font-size: 13px; }
 .hit-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.exempt-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 10px; font-size: 13px; }
+.exempt-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.exempt-what { font-weight: 600; overflow-wrap: anywhere; }
+.exempt-box { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); display: grid; gap: 8px; }
+.exempt-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.exempt-controls input[type='text'] { flex: 1; min-width: 200px; }
 .hit-where { overflow-wrap: anywhere; }
 
 /* tables */
