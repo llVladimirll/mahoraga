@@ -256,6 +256,31 @@ and consoles. They are ordinary routes in some applications, so a fixed rule wou
 alone. These figures come from the harness that is not published (see below), and the rule's own tests are in
 `tests/test_secret_files.py` (121 cases, including the false alarms it must not raise).
 
+### The prototype-pollution rule
+
+Prototype pollution sets an attribute on every object an application creates by reaching the shared prototype through
+a key or a path (`__proto__[admin]=true`). One fixed rule, `prototype-pollution`, refuses it.
+
+- **What it matches.** The name `__proto__` anywhere in a path, query or body, and `constructor` followed by
+  `prototype` in the forms an app would walk them: `constructor.prototype`, `constructor[prototype]`,
+  `["constructor"]["prototype"]` and `"constructor": {"prototype"`. The text is normalised first, so `%5F%5Fproto%5F%5F`,
+  `__PROTO__`, full-width characters and JSON keys written with unicode escapes are caught.
+- **No word boundary on purpose.** `__pro__proto__to__` is what an attacker sends to a filter that removes
+  `__proto__` once, and it leaves exactly that behind. So `__proto__` matches as a plain substring.
+- **JSON keys.** A rule reads one piece of text at a time and each JSON key is its own piece, so a nested
+  `{"constructor": {"prototype": ...}}` would never appear as one string. For that one nesting the body inspector adds the
+  text `constructor.prototype`; every other document is inspected exactly as before (a test pins this).
+- **What it leaves alone.** `constructor` and `prototype` on their own are ordinary words (a job title, a product
+  stage, `{"constructor": "Toyota"}`), so they pass, as do `constructor.prototypes` and `reconstructor.prototype`.
+- **What it costs.** Someone who writes `__proto__` or `constructor.prototype` in a comment or a search is blocked and
+  counted as a strike. That is a rare thing to type, and it is the price of not trusting where the word appears.
+
+On my development corpora: 16 of 16 fresh payloads (query, JSON value, encoded and filter-evading forms) are stopped, and
+none of 10,775 harmless requests (my corpora, generated normal traffic and recorded shop visits) is flagged. These are payloads I wrote after designing the
+rule, so they show it works, not that it generalises. The six older payloads that first exposed the gap are no longer used
+(a family with a rule is no longer "unseen"). **The blind set was not re-measured after this rule**, so its figures predate
+it. The Gate answers such a request with a 403 and a strike; nothing else changed.
+
 ### Evaluation
 
 **In short.** Out of the box the Brain runs in `shadow` mode with no profile, so nothing is blocked by the model and
@@ -273,8 +298,8 @@ templates, on replayed real traffic, and on harmless but unusual input. One run:
 | Test | Requests | Caught | Missed / false positives |
 |---|---|---|---|
 | Known families (SQLi, XSS, traversal, command injection) | 130 | 98% | 3 missed |
-| Added families (SSTI, Log4Shell, NoSQL, SSRF, LDAP, CRLF, deserialisation, code injection, XXE) | 82 | 99% | 1 missed |
-| **Unseen families** (prototype pollution, CSV injection, format string, XPath, JWT `none`, ...) | 52 | **40%** | 52% missed, 8% only flagged unusual |
+| Added families (SSTI, Log4Shell, NoSQL, SSRF, LDAP, CRLF, deserialisation, code injection, XXE, prototype pollution) | 98 | 99% | 1 missed |
+| **Unseen families** (CSV injection, format string, XPath, JWT `none`, ...) | 46 | **39%** | 52% missed, 9% only flagged unusual |
 | Harmless but unusual input (URLs, code, maths, markdown, accents) | 71 | - | 2 flagged (3%) |
 | Everyday requests, odd-but-harmless text and normal logins (a second corpus from my own test harness, **not published**) | 79 | - | 3 flagged (4%) |
 
@@ -351,12 +376,15 @@ How to read it:
   showed also appear in the blind set; they were rare HTML attributes and events, not needed.
 
 How to read this:
-- The "added families" row is high because I wrote rules and training data for those families
+- The "added families" row is high because I wrote rules (and, for most, training data) for those families
   after the first evaluation exposed them as gaps, then wrote fresh payloads to test them. It shows
   the rules work, not that the system generalises.
-- The **unseen families** row is the honest generalisation number: 40%, with the model
+- The **unseen families** row is the honest generalisation number: 39%, with the model
   catching a little under half of what the rules never saw. It leaves out most of CSV injection, format
-  strings, JWT `none` and XPath.
+  strings, JWT `none` and XPath. It was 40% of 52 requests until prototype pollution, which the model caught half the
+  time, got a rule and moved to the added families (see [The prototype-pollution rule](#the-prototype-pollution-rule)),
+  which is why that percentage barely moved: the family was removed from the set, and the model did not improve.
+  The earlier "62% to 40%" comparison above was measured on the 52-request set.
 - Catching more unseen attacks costs false positives on harmless input; the sweep prints the
   trade-off per threshold. Shadow mode exists to measure this on your own traffic first.
 - The corpora are small and hand-written, the traffic is one lab app, and the training data is
@@ -756,7 +784,7 @@ to turn it off.
   withdrawn from the model's flag, so an attack that looks like ordinary input and uses no known structure gets through
   (4 of 110 blind attacks did). The danger signals are patterns I wrote, so they inherit my blind spots.
 - **The Brain misses things.** On my own hand-written payloads it catches 98% of the known families
-  and 100% of the ones I later added rules and training data for, but only about 40% of families it has never seen (no rules, no training data).
+  and 99% of the ones I later added rules for, but only about 39% of families it has never seen (no rules, no training data).
   Those numbers come from a small corpus I wrote after seeing the failures, so treat them as
   indicative, not as real-world performance. See [Evaluation](#evaluation).
 - **The training data is synthetic**, generated from templates, so the models learn my templates'
@@ -778,6 +806,10 @@ to turn it off.
   is not covered, and it reads the path only. It has no off switch, and it also blocks backup files the lab app
   serves on purpose. Admin panels, WordPress and PHP script probes, API documents and management endpoints are
   left to the Brain, which stops few of them.
+- **The prototype-pollution rule matches names, not effects.** It stops `__proto__` and `constructor.prototype` in any
+  form it can decode, but not other ways to corrupt an object (Python's `__class__` and `__init__.__globals__`, a
+  setter called with a path built from several fields, or a library that is vulnerable through a different key). It also
+  blocks someone who writes those names in a comment.
 - **Learned rules are crude.** They are literal fragments that several confirmed requests share, tested
   against a corpus of normal requests. A rule only generalises within its shape, and it is only as safe
   as that corpus.

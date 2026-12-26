@@ -72,6 +72,17 @@ def request_text(path: str, query: str, body: str) -> str:
     return " | ".join(normalise(part) for part in (path, query, body))
 
 
+def _prototype_paths(document: dict) -> list[str]:
+    """``constructor.prototype`` for each ``{"constructor": {"prototype": ...}}``.
+
+    A rule reads one part at a time, and JSON keys are separate parts, so this nesting (the way to reach an object's
+    prototype when ``__proto__`` is filtered) would otherwise never appear as one piece of text. Nothing else is added,
+    so ordinary documents are inspected exactly as before.
+    """
+    return ["constructor.prototype" for key, value in document.items()
+            if str(key).lower() == "constructor" and isinstance(value, dict) and any(str(k).lower() == "prototype" for k in value)]
+
+
 def body_parts(body: str) -> list[str]:
     """What to inspect in a request body.
 
@@ -92,6 +103,7 @@ def body_parts(body: str) -> list[str]:
             parts.append(item)
         elif isinstance(item, dict):
             parts.extend(str(key) for key in item)
+            parts.extend(_prototype_paths(item))
             stack.extend(item.values())
         elif isinstance(item, list):
             stack.extend(item)

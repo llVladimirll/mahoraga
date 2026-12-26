@@ -146,7 +146,7 @@ def main() -> None:
     print(table("Known attack families (SQLi, XSS, traversal, command injection)", {
         k: v for k, v in results["known attacks"].items()}))
     print()
-    print(table("Added families (rules + training data exist; payloads written afterwards)", results["added families"]))
+    print(table("Added families (rules exist, most also have training data; payloads written afterwards)", results["added families"]))
     print()
     print(table("Unseen attack families (no rules, no training data)", results["unseen families"]))
     print()

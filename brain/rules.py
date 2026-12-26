@@ -71,6 +71,14 @@ RULES: tuple[Rule, ...] = (
         r"|10\.\d|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)|\b(?:gopher|dict|ldaps?|jar|netdoc|tftp)://",
     ),
     _rule("xxe", r"<!(?:doctype|entity)\b|\bsystem\s+['\"]\s*(?:file|https?|ftp|php)://"),
+    _rule(  # prototype pollution: a key or path that reaches an object's prototype
+        "prototype-pollution",
+        # `__proto__` is never meant to be sent by a client. It is matched as a bare substring, with no word boundary, so
+        # `__pro__proto__to__` (made to survive a filter that removes it once) is caught too.
+        r"__proto__"
+        # `constructor.prototype`, `constructor[prototype]`, `["constructor"]["prototype"]` and `"constructor": {"prototype"`
+        r"|(?<![\w$])constructor['\"]?\]?\s*(?:[.\[]|:\s*\{)\s*['\"]?prototype\b",
+    ),
 )
 
 

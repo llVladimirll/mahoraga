@@ -30,6 +30,10 @@ HOSTILE = {
     "dot folders": "/.git" * 40_000,
     "tildes": "a~" * 100_000,
     "extensions": "x.sql." * 40_000,
+    "constructor words": "constructor" * 20_000,
+    "constructor spaces": ("constructor" + " " * 1000) * 100,
+    "constructor brackets": 'constructor"]["' * 20_000,
+    "half a proto": "__proto_" * 40_000,
 }
 
 

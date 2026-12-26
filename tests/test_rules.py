@@ -58,6 +58,15 @@ from scripts.eval_corpus import BENIGN_ODD
         ("url=http://localhost:8080/admin", "ssrf"),
         ("url=dict://localhost:11211/info", "ssrf"),
         ('body=<!DOCTYPE foo [<!ENTITY xxe SYSTEM "x">]><foo>&xxe;</foo>', "xxe"),
+        ("a[__proto__][b]=c", "prototype-pollution"),
+        ("__proto__.polluted=yes", "prototype-pollution"),
+        ("q=%5F%5FPROTO%5F%5F[x]=1", "prototype-pollution"),
+        ("q=__pro__proto__to__[x]=1", "prototype-pollution"),
+        ("q=\uff3f\uff3fproto\uff3f\uff3f.x=1", "prototype-pollution"),
+        ("a.constructor.prototype.x=1", "prototype-pollution"),
+        ("constructor[prototype][role]=admin", "prototype-pollution"),
+        ("a['constructor']['prototype'].x=1", "prototype-pollution"),
+        ('{"constructor": {"prototype": {"admin": true}}}', "prototype-pollution"),
     ],
 )
 def test_attacks_are_matched(payload, rule_id):
