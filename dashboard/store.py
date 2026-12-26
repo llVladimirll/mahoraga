@@ -14,6 +14,10 @@ from urllib.parse import quote
 log = logging.getLogger("dashboard.store")
 
 FEED_COLUMNS = "id, ts, client_ip, method, path, query, rule, action, score, verdict, anomaly, session"
+# What the Gate added later (a database from an older Gate does not have them yet): a scrubbed summary of what a
+# flagged request carried, and whether it can be exempted. The fingerprint itself stays in the database.
+NEWER_COLUMNS = "detail, (fingerprint IS NOT NULL) AS exemptable"
+OLDER_COLUMNS = "NULL AS detail, 0 AS exemptable"
 DECOY_ACTIONS = ("trap-hit", "honeytoken-used")
 MAX_LIMIT = 500
 
@@ -43,6 +47,11 @@ class Store:
             log.warning("database not readable: %s", error)
             raise StoreUnavailable(str(error)) from error
 
+    def _feed_columns(self) -> str:
+        """The feed's columns, with the newer ones only if this database has them."""
+        have = {row["name"] for row in self._query("PRAGMA table_info(attacks)")}
+        return f"{FEED_COLUMNS}, {NEWER_COLUMNS if {'detail', 'fingerprint'} <= have else OLDER_COLUMNS}"
+
     # --- the attack log ------------------------------------------------------------------
 
     def max_id(self) -> int:
@@ -68,8 +77,16 @@ class Store:
             params += [_like(text), _like(text), text, text]
         clause = f" WHERE {' AND '.join(where)}" if where else ""
         order = "ASC" if after is not None else "DESC"
-        rows = self._query(f"SELECT {FEED_COLUMNS} FROM attacks{clause} ORDER BY id {order} LIMIT ?", (*params, limit))
+        rows = self._query(f"SELECT {self._feed_columns()} FROM attacks{clause} ORDER BY id {order} LIMIT ?", (*params, limit))
         return rows if after is not None else rows[::-1]
+
+    def exemptable_row(self, attack_id: int) -> dict | None:
+        """The row an operator wants to mark as normal, with the fingerprint the Gate computed; None if there is
+        no such row, or if this database predates fingerprints."""
+        if "fingerprint" not in {row["name"] for row in self._query("PRAGMA table_info(attacks)")}:
+            return None
+        rows = self._query("SELECT id, method, path, rule, action, detail, fingerprint FROM attacks WHERE id = ?", (attack_id,))
+        return rows[0] if rows else None
 
     def stats(self, since: str) -> dict:
         """Counts for the rows recorded at or after ``since`` (an ISO timestamp, UTC)."""
@@ -90,7 +107,7 @@ class Store:
         """Trap hits and stolen honeytokens: the strongest evidence the Gate records."""
         marks = ",".join("?" for _ in DECOY_ACTIONS)
         rows = self._query(
-            f"SELECT {FEED_COLUMNS} FROM attacks WHERE action IN ({marks}) ORDER BY id DESC LIMIT ?",
+            f"SELECT {self._feed_columns()} FROM attacks WHERE action IN ({marks}) ORDER BY id DESC LIMIT ?",
             (*DECOY_ACTIONS, max(1, min(limit, MAX_LIMIT))))
         return rows
 

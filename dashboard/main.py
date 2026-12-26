@@ -1,4 +1,4 @@
-"""The dashboard API: login, live attack feed, stats, awareness and the Wheel's results (read-only)."""
+"""The dashboard API: login, live attack feed, stats, awareness, the Wheel's results, the decoy and exemptions."""
 
 import asyncio
 import hmac
@@ -15,10 +15,11 @@ from pydantic import BaseModel, Field
 from redis.asyncio import Redis
 
 from dashboard import awareness as awareness_view
-from dashboard import decoy_api
+from dashboard import decoy_api, exemptions_api
 from dashboard.auth import LoginThrottle, Session, SessionStore, password_matches
 from dashboard.config import DashboardSettings
 from dashboard.decoy_store import DecoyConfigStore
+from dashboard.exemptions import ExemptionBoard
 from dashboard.live import stream
 from dashboard.store import Store, StoreUnavailable
 
@@ -180,6 +181,11 @@ def create_app(settings: DashboardSettings | None = None, *, redis: Redis | None
 
     decoy_api.register(app, store=DecoyConfigStore(Path(settings.decoy_config_dir)), shipped=Path(settings.decoy_definition),
                        current_session=current_session, checked_session=checked_session)
+
+    # --- exemptions ("mark as normal") ----------------------------------------------------
+
+    exemptions_api.register(app, store=store, board=ExemptionBoard(redis_client, clock), settings=settings,
+                            current_session=current_session, checked_session=checked_session)
 
     # --- the web UI ----------------------------------------------------------------------
 

@@ -24,6 +24,8 @@ class DashboardSettings:
     # Where an edited decoy definition is saved (the decoy and the Gate follow it), and the shipped one it replaces.
     decoy_config_dir: str = "data/decoy-config"
     decoy_definition: str = "decoy/definitions/juice-shop.yaml"
+    exemption_default_days: int = 7  # how long "mark as normal" lasts unless the operator picks another
+    exemption_max_days: int = 30
     # Not read from the environment: fixed limits, and a way for tests to end the live feed.
     login_max_failures: int = 5
     login_lock_seconds: int = 300
@@ -41,6 +43,8 @@ class DashboardSettings:
             raise ConfigError("DASHBOARD_PASSWORD is a well-known placeholder; choose your own")
         if self.session_minutes < 1 or self.poll_seconds <= 0:
             raise ConfigError("DASHBOARD_SESSION_MINUTES must be at least 1 and DASHBOARD_POLL_SECONDS positive")
+        if not 1 <= self.exemption_default_days <= self.exemption_max_days:
+            raise ConfigError("DASHBOARD_EXEMPTION_DAYS must be between 1 and DASHBOARD_EXEMPTION_MAX_DAYS")
         if not self.allowed_hosts:
             raise ConfigError("DASHBOARD_ALLOWED_HOSTS must name at least one host")
 
@@ -57,4 +61,6 @@ class DashboardSettings:
             allowed_hosts=tuple(h.strip().lower() for h in hosts.split(",") if h.strip()),
             decoy_config_dir=os.environ.get("DASHBOARD_DECOY_CONFIG_DIR", "data/decoy-config"),
             decoy_definition=os.environ.get("DECOY_DEFINITION", "decoy/definitions/juice-shop.yaml"),
+            exemption_default_days=int(os.environ.get("DASHBOARD_EXEMPTION_DAYS", "7")),
+            exemption_max_days=int(os.environ.get("DASHBOARD_EXEMPTION_MAX_DAYS", "30")),
         )
