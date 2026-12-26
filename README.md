@@ -225,6 +225,14 @@ yours with `python -m scripts.evaluate_gate --sweep`, which prints each threshol
 
 ### Evaluation
 
+**In short.** Out of the box the Brain runs in `shadow` mode with no profile, so nothing is blocked by the model and
+the veto is off. To use the two-stage design you record journeys, build a profile, lower the threshold and watch
+the `vetoed` rows first (see above). On the frozen blind set that setup stops 79% of attacks and flags 1.9% of
+harmless requests, against 60% and 2.7% at the saved threshold without it. It is not zero: a few harmless requests
+are still flagged, and an operator can mark one as normal from the dashboard ([details](#marking-a-false-alarm-as-normal)).
+Every number comes from data I generated or wrote for one lab app, run by scripted visitors, and none of them
+includes exemptions. Real traffic will score worse. The rest of this section says exactly what each figure measures.
+
 `python -m scripts.evaluate_gate --sweep` runs the whole Gate in-process (your trained
 models, a stand-in upstream) on hand-written payloads that are independent of the training
 templates, on replayed real traffic, and on harmless but unusual input. One run:
@@ -235,9 +243,10 @@ templates, on replayed real traffic, and on harmless but unusual input. One run:
 | Added families (SSTI, Log4Shell, NoSQL, SSRF, LDAP, CRLF, deserialisation, code injection, XXE) | 82 | 99% | 1 missed |
 | **Unseen families** (prototype pollution, CSV injection, format string, XPath, JWT `none`, ...) | 52 | **40%** | 52% missed, 8% only flagged unusual |
 | Harmless but unusual input (URLs, code, maths, markdown, accents) | 71 | - | 2 flagged (3%) |
-| Everyday and odd-but-harmless requests, plus normal logins (a second, separate corpus) | 79 | - | 3 flagged (4%) |
+| Everyday requests, odd-but-harmless text and normal logins (a second corpus from my own test harness, **not published**) | 79 | - | 3 flagged (4%) |
 
-The three requests flagged in the last row are `SELECT is a SQL keyword`, `{"name":"apple","qty":2}` and `{{name}}`.
+The first four rows reproduce with `python -m scripts.evaluate_gate`. The last one does not: its corpus is not in this
+repository (see below). The three requests flagged in the last row are `SELECT is a SQL keyword`, `{"name":"apple","qty":2}` and `{{name}}`.
 The last one is a template placeholder, and a template-injection probe such as `{{config}}` looks exactly
 like it, so the Brain scores it as an attack. I left that ambiguity alone on purpose.
 
@@ -245,8 +254,14 @@ like it, so the Brain scores it as an attack. I left that ambiguity alone on pur
 flagged 10 of those 79 everyday requests, including a normal administrator login and plain words like
 `password reset help`. The generator now produces far more ordinary text that borrows attack vocabulary
 (sentences with `admin`, `select`, `drop`; placeholders; short queries; code and JSON in a search box;
-administrator-style logins), so the model was retrained. Neither test corpus above is in the training data
-(a test enforces that). At the same threshold the new model flags about half as many harmless requests
+administrator-style logins), so the model was retrained. A test keeps the 71-request corpus out of the training data. The
+79-request corpus has no such test, because it is not in the repository, and when I compared it by hand with the
+default training set (seed 42) it was **not fully held out**: 6 of its 59 requests that carry text also appear in
+the training split (`q=café`, `q=naïve`, `q=100% juice`, `q=insert coin`, `q=script writer` and an empty `q=`) and 4
+in the test split, which is used to measure the models and choose the threshold (including `q={{name}}`, one of the
+three flagged). All six training matches are ordinary searches the model scores as normal, so none of them is
+among the 3 flagged and leaving them out still gives 3 flagged of 73. Even so, treat that row as less independent
+than the rest. At the same threshold the new model flags about half as many harmless requests
 (3 against 6 at 0.20) with about the same attack detection (46% against 48% of unseen families at 0.20), and the
 saved threshold moved from 0.13 to about 0.22. The price shows in two places: unseen families fall from 62% to
 40% (46% if you set `BRAIN_BLOCK_THRESHOLD=0.2`), and the pattern model now scores fewer scanner paths such as
